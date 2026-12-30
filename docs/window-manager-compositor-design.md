@@ -26,25 +26,35 @@ Center button. The button launches the trusted system app or focuses its existin
 window. Smaller displays retain the compact launcher and notification badge.
 Clock text updates when the minute or time format changes. Network, sound,
 battery and quick-settings controls remain outside this taskbar implementation.
-On displays at least 640 by 480, the launcher shows a four-column application
-grid. Arrow keys navigate the grid, search switches to a filtered list without
-moving the search field, and the pin controls manage taskbar pins. Compact
-displays retain the list launcher. Run
-`scripts/test-desktop-launcher-layout-host.ps1` for layout bounds and
-`scripts/test-desktop-launcher-grid-qemu.ps1` for keyboard and pointer input.
-When room remains above the application grid, the launcher also shows a
-**Pinned** section with the real persisted Dock pins and a **Recent** section
-with bounded recently launched applications. Recent history is a most-recent-
-first, eight-entry list of App Manager catalog entry IDs written to its own
-two-slot `/data/system` store on successful launches from the launcher, Dock,
-desktop shortcuts, file actions and desktop-session operations. Rows are
-validated against the live catalog; entries that are already pinned are not
-repeated in Recent. Sections shrink to the available height so the application
-grid keeps its existing position and scrolling. Host tests are
-`scripts/test-desktop-recent-apps-host.ps1` and
-`scripts/test-desktop-launcher-sections-host.ps1`; the two-boot QEMU profile is
-`scripts/test-desktop-launcher-start-menu-qemu.ps1`. A separate Start-menu-only
-pin set, distinct from the Dock pins, remains unimplemented.
+On displays with at least 320x280 and 300px of usable height, the default
+launcher is a Windows 11-style Start menu centered above the Dock: a rounded
+Acrylic panel with a search pill, a Pinned icon grid, a Recommended list built
+from the real recent-app history, an All apps page, and an All apps/Back plus
+Lock footer. Search, launch, pin/unpin (F2, right-click, and the pin glyph),
+wheel scrolling and keyboard navigation use the existing App Manager catalog,
+Dock-pin and recent-history stores. The Lock button calls the real session-lock
+operation; no power or sign-out control is shown because the session
+compositor has no real shutdown/sign-out action to bind. The geometry,
+hit-testing and keyboard model live in the host-testable
+`kernel/user/desktop_start_menu.h` and are covered by
+`scripts/test-desktop-start-menu-host.ps1` (part of the `host-desktop` gate).
+`scripts/test-windows-start-menu-qemu.ps1` is the StageOnly/QMP acceptance
+wrapper; its QEMU runtime run and screenshots are still pending.
+
+The earlier four-column application-grid launcher remains available with
+`--legacy-start-menu` and the test-only `test:start-menu-legacy` boot marker.
+The kernel appends the flag only when that marker is present. The x86-64
+runner auto-attaches it for `-AppLaunchOnly`, `-LauncherGridTest`,
+`-LauncherStartMenu(Resume)Test`, and `-DockPins(Resume/Empty)Test`; the
+AArch64 runner does so for `-AppLaunchOnly` and `-KeyboardLayoutOnly`.
+Keyboard-only flows that do not read old coordinates keep the default menu.
+This legacy path retains the Pinned and Recent sections above the application
+grid. Recent history is a most-recent-first, eight-entry list of App Manager
+catalog entry IDs written to its own two-slot `/data/system` store on successful
+launches from the launcher, Dock, desktop shortcuts, file actions and
+desktop-session operations. Entries are validated against the live catalog and
+already-pinned entries are not repeated. A separate Start-menu-only pin set,
+distinct from the Dock pins, remains unimplemented.
 Right-clicking an uncovered desktop area opens the desktop menu. It can refresh
 the scene or launch System Settings and File Manager. Arrow keys and Enter
 activate menu items, and Escape dismisses the menu.

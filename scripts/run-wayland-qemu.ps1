@@ -39,6 +39,8 @@ param(
     [switch]$LauncherGridTest,
     [switch]$LauncherStartMenuTest,
     [switch]$LauncherStartMenuResumeTest,
+    [switch]$WindowsStartMenuTest,
+    [switch]$StartMenuLegacy,
     [switch]$DesktopContextTest,
     [switch]$FileManagerIconViewTest,
     [switch]$FileMultiSelectTest,
@@ -239,6 +241,18 @@ if ($launcherStartMenuTests -gt 0 -and
      $LauncherSearchTest -or $LauncherGridTest -or $ShortcutEditorTest -or
      $ShortcutEditorResumeTest -or $SessionLockTest -or $SessionLockResumeTest)) {
     throw 'Launcher Start menu tests require -FileManagerOnly, -DataDisk, and one test mode.'
+}
+if ($WindowsStartMenuTest -and
+    (-not $FileManagerOnly -or -not $DataDisk -or -not $DesktopShellBootTest -or
+     $SettingsModernTest -or $FileManagerModernTest -or $SettingsCompactUi -or
+     $FileManagerCompactUi -or $StartMenuLegacy -or $LauncherSearchTest -or
+     $LauncherGridTest -or $LauncherStartMenuTest -or
+     $LauncherStartMenuResumeTest -or $DockPinsTest -or $DockPinsResumeTest -or
+     $DockPinsEmptyTest)) {
+    throw '-WindowsStartMenuTest requires -FileManagerOnly, -DataDisk and -DesktopShellBootTest, and cannot combine with legacy launcher or compact UI modes.'
+}
+if ($StartMenuLegacy -and $WindowsStartMenuTest) {
+    throw '-StartMenuLegacy forces the compatibility renderer and cannot combine with -WindowsStartMenuTest.'
 }
 if ($accentTests -and (-not $FileManagerOnly -or -not $DataDisk -or $accentTests -ne 1 -or
     $windowSnapSettingsTests -or $WindowSnapTest -or $NativeWindowControlsTest -or
@@ -929,7 +943,8 @@ if (($legacySettingsLayout -or $SettingsCompactUi) -and
 # -FileManagerCompactUi forces it for an explicit compact regression.
 $legacyFileManagerLayout =
     ($FileManagerOnly -and (-not $FileManagerModernTest) -and
-        (-not $SettingsModernTest)) -or $AppLaunchOnly -or $TextInputOnly
+        (-not $SettingsModernTest) -and (-not $WindowsStartMenuTest)) -or
+        $AppLaunchOnly -or $TextInputOnly
 if (($legacyFileManagerLayout -or $FileManagerCompactUi) -and
     $templateLines -notcontains 'module_string: test:file-manager-compact-ui') {
     $fileManagerMarker = Join-Path $bootRoot 'file-manager-compact-ui.marker'
@@ -938,6 +953,25 @@ if (($legacyFileManagerLayout -or $FileManagerCompactUi) -and
                  0x2D,0x43,0x4F,0x4D,0x50,0x41,0x43,0x54,0x0A))
     $templateLines += 'module_path: boot():/file-manager-compact-ui.marker'
     $templateLines += 'module_string: test:file-manager-compact-ui'
+}
+# The legacy launcher tests read the old left-anchored geometry and its
+# four-column keyboard mapping. Those boot images carry test:start-menu-legacy
+# so the kernel appends --legacy-start-menu to the compositor. Ordinary images
+# and new Windows-style Start acceptance use the default Windows 11 layout.
+# -StartMenuLegacy forces the old renderer for an explicit regression.
+$legacyStartMenuLayout = @(
+    $AppLaunchOnly, $LauncherGridTest,
+    $LauncherStartMenuTest, $LauncherStartMenuResumeTest,
+    $DockPinsTest, $DockPinsResumeTest, $DockPinsEmptyTest
+).Where({ $_ }).Count -gt 0
+if (($legacyStartMenuLayout -or $StartMenuLegacy) -and
+    $templateLines -notcontains 'module_string: test:start-menu-legacy') {
+    $startMenuMarker = Join-Path $bootRoot 'start-menu-legacy.marker'
+    [IO.File]::WriteAllBytes($startMenuMarker,
+        [byte[]](0x53,0x54,0x41,0x52,0x54,0x2D,0x4D,0x45,0x4E,0x55,0x2D,
+                 0x4C,0x45,0x47,0x41,0x43,0x59,0x0A))
+    $templateLines += 'module_path: boot():/start-menu-legacy.marker'
+    $templateLines += 'module_string: test:start-menu-legacy'
 }
 $requiredPeSmokeModules = @(
     @{ File = 'windows-pe-smoke.exe'; Id = 'windows:pe-smoke' },
@@ -1110,6 +1144,11 @@ if ($StageOnly) {
         Write-Output 'Compact File Manager marker: present'
     } else {
         Write-Output 'Compact File Manager marker: absent'
+    }
+    if ($templateLines -contains 'module_string: test:start-menu-legacy') {
+        Write-Output 'Legacy Start menu marker: present'
+    } else {
+        Write-Output 'Legacy Start menu marker: absent'
     }
     Write-Output "QEMU executable: $qemu"
     Write-Output "QEMU command: $qemu $($quoted -join ' ')"
@@ -3240,6 +3279,101 @@ function Test-QmpLauncherStartMenu([int]$port, [string]$path, [bool]$resume) {
     Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.file-manager' 3
     Write-Output 'Start menu pinned section, recent section, search and persistence write PASS.'
 }
+function Get-QmpWindowsStartLayout([string]$path) {
+    $text = Read-SerialLog $path
+    $matches = [regex]::Matches($text,
+        'Windows Start menu layout x=(\d+) y=(\d+) width=(\d+) height=(\d+) search_x=(\d+) search_y=(\d+) search_width=(\d+) search_height=(\d+) pin_columns=(\d+) pinned_top=(\d+) recommended_top=(\d+) list_top=(\d+) list_rows=(\d+) footer_y=(\d+) all_apps_x=(\d+) all_apps_y=(\d+) all_apps_width=(\d+) lock_x=(\d+) lock_width=(\d+) pin_heading=(\d+) pinned_cell_height=(\d+) recommended_cell_height=(\d+)')
+    if (-not $matches.Count) { throw 'Windows Start menu layout unavailable.' }
+    $m = $matches[$matches.Count - 1]
+    return @{
+        X = [int]$m.Groups[1].Value; Y = [int]$m.Groups[2].Value
+        Width = [int]$m.Groups[3].Value; Height = [int]$m.Groups[4].Value
+        SearchX = [int]$m.Groups[5].Value; SearchY = [int]$m.Groups[6].Value
+        SearchWidth = [int]$m.Groups[7].Value; SearchHeight = [int]$m.Groups[8].Value
+        PinColumns = [int]$m.Groups[9].Value; PinnedTop = [int]$m.Groups[10].Value
+        RecommendedTop = [int]$m.Groups[11].Value; ListTop = [int]$m.Groups[12].Value
+        ListRows = [int]$m.Groups[13].Value; FooterY = [int]$m.Groups[14].Value
+        AllAppsX = [int]$m.Groups[15].Value; AllAppsY = [int]$m.Groups[16].Value
+        AllAppsWidth = [int]$m.Groups[17].Value
+        LockX = [int]$m.Groups[18].Value; LockWidth = [int]$m.Groups[19].Value
+        PinHeading = [int]$m.Groups[20].Value
+        PinnedCellHeight = [int]$m.Groups[21].Value
+        RecommendedCellHeight = [int]$m.Groups[22].Value
+    }
+}
+function Test-QmpWindowsStartMenu([int]$port, [string]$path) {
+    $serial = Read-SerialLog $path
+    $screen = [regex]::Match($serial,
+        'Wayland compositor service ready at /os-wayland-0 width=(\d+) height=(\d+) pointer_x=(-?\d+) pointer_y=(-?\d+)')
+    if (-not $screen.Success) { throw 'Desktop geometry unavailable for the Windows Start menu.' }
+    $width = [int]$screen.Groups[1].Value
+    $height = [int]$screen.Groups[2].Value
+    if ($width -lt 640 -or $height -lt 480) {
+        throw 'The Windows Start menu acceptance requires a 640x480 or larger display.'
+    }
+    if ($script:lastQmpPointerX -lt 0 -or $script:lastQmpPointerY -lt 0) {
+        $script:lastQmpPointerX = [int]$screen.Groups[3].Value
+        $script:lastQmpPointerY = [int]$screen.Groups[4].Value
+    }
+    $startX = 32
+    $startY = $height - 24
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+
+    # Bare Windows key opens the same Start panel; Escape closes it again.
+    Send-QmpMetaTap $port 'windows-start-key-open'
+    Wait-SessionLockMarker $path 'Windows Start menu opened page=home'
+    Wait-SessionLockMarker $path 'Windows Start menu Acrylic applied'
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.windows-start-home.ppm"
+    Send-QmpKeyTap $port 'esc' 'windows-start-escape'
+    Wait-SessionLockMarker $path 'Wayland Dock keyboard dismissal handled'
+
+    # Click the Start button, then launch the first pinned app by keyboard.
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $startX $startY 'windows-start-click-open-one'
+    Wait-SessionLockMarker $path 'Windows Start menu opened page=home' 2
+    Send-QmpKeyTap $port 'down' 'windows-start-pinned-select'
+    Wait-SessionLockMarker $path 'Windows Start menu selection section=pinned app=org.os.system.file-manager'
+    Send-QmpKeyTap $port 'ret' 'windows-start-pinned-launch'
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.file-manager'
+    Wait-SessionLockMarker $path 'File Manager: keyboard focus entered'
+
+    # Search filters the catalog and Enter launches the first result.
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $startX $startY 'windows-start-click-open-two'
+    Wait-SessionLockMarker $path 'Windows Start menu opened page=home' 3
+    foreach ($key in @('c', 'l', 'o', 'c', 'k')) {
+        Send-QmpKeyTap $port $key 'windows-start-search-clock'
+    }
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.windows-start-search.ppm"
+    Send-QmpKeyTap $port 'ret' 'windows-start-search-launch'
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds'
+
+    # All apps is a real page; its first row is the first catalog app.
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $startX $startY 'windows-start-click-open-three'
+    Wait-SessionLockMarker $path 'Windows Start menu opened page=home' 4
+    $layout = Get-QmpWindowsStartLayout $path
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($layout.AllAppsX + [int][Math]::Truncate($layout.AllAppsWidth / 2)) `
+        ($layout.AllAppsY + 24) 'windows-start-all-apps'
+    Wait-SessionLockMarker $path 'Windows Start menu page=all-apps'
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.windows-start-all-apps.ppm"
+    Send-QmpKeyTap $port 'down' 'windows-start-all-apps-select'
+    Send-QmpKeyTap $port 'ret' 'windows-start-all-apps-launch'
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.welcome'
+
+    # Up from an empty selection enters the Recommended grid.
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $startX $startY 'windows-start-click-open-four'
+    Wait-SessionLockMarker $path 'Windows Start menu opened page=home' 5
+    Send-QmpKeyTap $port 'up' 'windows-start-recommended-select'
+    Wait-SessionLockMarker $path 'Windows Start menu selection section=recommended'
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.windows-start-recommended.ppm"
+    Send-QmpKeyTap $port 'esc' 'windows-start-recommended-close'
+    Wait-SessionLockMarker $path 'Wayland Dock keyboard dismissal handled' 2
+    Write-Output 'Windows-style Start menu key, click, search, Pinned, All apps and Recommended PASS.'
+}
 function Test-QmpDesktopContext([int]$port, [string]$path) {
     $serial = Read-SerialLog $path
     $matches = [regex]::Matches($serial, 'Wayland Dock windows ready: count=\d+ focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)')
@@ -4606,6 +4740,7 @@ $sdlPassed = $false
     $fileManagerTestPassed = $false
     $settingsModernPassed = $false
     $fileManagerModernPassed = $false
+    $windowsStartMenuPassed = $false
     $sessionLockResumePassed = $false
     $dockClickInjected = $false
     $dockClickPassed = $false
@@ -4816,6 +4951,11 @@ $sdlPassed = $false
                 } elseif ($FileManagerModernTest) {
                     Test-QmpFileManagerModern $qmpPort $log
                     $fileManagerModernPassed = $true
+                    $fileManagerTestPassed = $true
+                    $waylandPassed = $true
+                } elseif ($WindowsStartMenuTest) {
+                    Test-QmpWindowsStartMenu $qmpPort $log
+                    $windowsStartMenuPassed = $true
                     $fileManagerTestPassed = $true
                     $waylandPassed = $true
                 } elseif ($DesktopShellBootTest) { Test-QmpDesktopShellBoot $qmpPort $log }
@@ -5904,6 +6044,9 @@ $sdlPassed = $false
     } elseif ($FileManagerModernTest) {
         if (-not $fileManagerModernPassed) { throw "Modern File Manager acceptance failed; inspect $log" }
         Write-Output "Modern File Manager QEMU acceptance passed; serial log: $log"
+    } elseif ($WindowsStartMenuTest) {
+        if (-not $windowsStartMenuPassed) { throw "Windows Start menu acceptance failed; inspect $log" }
+        Write-Output "Windows-style Start menu QMP acceptance passed; serial log: $log"
     } elseif ($SettingsModernTest) {
         if (-not $settingsModernPassed) { throw "Modern Settings acceptance failed; inspect $log" }
         Write-Output "Modern Settings QEMU acceptance passed; serial log: $log"

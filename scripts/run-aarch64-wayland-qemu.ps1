@@ -334,6 +334,19 @@ if (($AppLaunchOnly -or $KeyboardLayoutOnly) -and
     $templateLines += 'module_path: boot():/file-manager-compact-ui.marker'
     $templateLines += 'module_string: test:file-manager-compact-ui'
 }
+# The AArch64 app-launch and keyboard-layout smokes drive the legacy
+# four-column launcher grid with Down/Right keys. Keep that geometry on those
+# test-only images; ordinary AArch64 images use the default Windows-style Start
+# menu.
+if (($AppLaunchOnly -or $KeyboardLayoutOnly) -and
+    $templateLines -notcontains 'module_string: test:start-menu-legacy') {
+    $startMenuMarker = Join-Path $bootRoot 'start-menu-legacy.marker'
+    [IO.File]::WriteAllBytes($startMenuMarker,
+        [byte[]](0x53,0x54,0x41,0x52,0x54,0x2D,0x4D,0x45,0x4E,0x55,0x2D,
+                 0x4C,0x45,0x47,0x41,0x43,0x59,0x0A))
+    $templateLines += 'module_path: boot():/start-menu-legacy.marker'
+    $templateLines += 'module_string: test:start-menu-legacy'
+}
 $templateLines += @(
     'module_path: boot():/aux-pl011-mouse.marker',
     'module_string: input:aux-pl011-mouse')

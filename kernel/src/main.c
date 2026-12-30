@@ -3281,7 +3281,7 @@ void kmain(void) {
         const char *wayland_execfn = wayland_session_mode
             ? "/bin/os-wayland-compositor"
             : "/bin/os-wayland-framebuffer-demo";
-        const char *wayland_argv[12] = {wayland_execfn};
+        const char *wayland_argv[16] = {wayland_execfn};
         uint64_t wayland_argc = 1U;
         if (wayland_session_mode) {
             wayland_argv[wayland_argc++] = "--server";
@@ -3295,6 +3295,12 @@ void kmain(void) {
             if (boot_module_find("test:wayland-pointer-settings", &pointer_smoke_image,
                                  &pointer_smoke_size) == 0)
                 wayland_argv[wayland_argc++] = "--pointer-settings-smoke";
+            const char *start_menu_legacy = 0;
+            uint64_t start_menu_legacy_size = 0;
+            if (boot_module_find("test:start-menu-legacy",
+                                 &start_menu_legacy,
+                                 &start_menu_legacy_size) == 0)
+                wayland_argv[wayland_argc++] = "--legacy-start-menu";
             wayland_argv[wayland_argc++] = "--desktop-endpoint=1";
             wayland_argv[wayland_argc++] = "--memobj-broker=0";
             wayland_argv[wayland_argc++] = "--app-launcher-endpoint=2";

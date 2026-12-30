@@ -77,6 +77,17 @@
           ]
         },
         {
+          "name": "windows-start-menu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-start-menu-host.ps1"
+          ]
+        },
+        {
           "name": "window-layout",
           "command": [
             "powershell",

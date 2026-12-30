@@ -8,6 +8,32 @@
 
 ## 2026-12-30 更新
 
+- **Windows 11-style Start menu is the default shell menu (QMP PASS).**
+  On displays large enough for the panel, the compositor now draws a centered,
+  rounded, Acrylic-backed Start panel above the Dock instead of the old
+  left-anchored launcher. It includes a search pill, Pinned app icon grid,
+  Recommended list driven by the real recent-app history, an All apps page, and
+  an All apps/Back + Lock footer. The Lock button is wired to the existing real
+  session-lock operation; no power/sign-out button is shown because the session
+  compositor has no such real action. Search, launch, pin/unpin, wheel, keyboard
+  and mouse behavior share the existing App Manager catalog, Dock-pin and
+  recent-history stores. See the [host/StageOnly evidence](evidence/windows-start-menu/20261230-host-and-stage.md).
+  Compatibility: `--legacy-start-menu` plus the test-only
+  `test:start-menu-legacy` boot marker restore the old geometry/keyboard
+  mapping. The x86-64 runner auto-attaches the marker for `-AppLaunchOnly`,
+  `-LauncherGridTest`, `-LauncherStartMenu(Resume)Test` and
+  `-DockPins(Resume/Empty)Test`; the AArch64 runner attaches it for
+  `-AppLaunchOnly` and `-KeyboardLayoutOnly`. Keyboard-only flows that do not
+  read old launcher coordinates (for example `-LauncherSearchTest`,
+  `-WindowsKeyTest`, `-DockGroupTest`, `-InstalledCatalog*`, `-ShortcutEditor*`)
+  stay on the default menu. Host verification passed all 13 `host-desktop`
+  steps, including the new Start-menu geometry/hit/keyboard test; x86-64 and
+  AArch64 compositor/Welcome/input-method and both kernels built. QEMU QMP
+  acceptance passed on a fresh data disk: Windows key, Start click, Pinned
+  launch, search, All apps page, Recommended launch and Escape close, with
+  runtime screenshots for home/search/All apps/Recommended. The legacy
+  geometry-dependent QEMU tests still need separate marker-compatibility
+  reruns.
 - **Krita OS GUI display PASS via A2 software workaround.** Krita 6.0.5 now
   displays its full window through SHM using `OpenGLRenderer=none` together
   with `QSG_RHI_BACKEND=software` and `QT_QUICK_BACKEND=software`.  The

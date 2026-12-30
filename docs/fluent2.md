@@ -99,8 +99,10 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   provide chrome only
 - focus rings and keyboard focus styling across every control
 - elevation/shadow tokens for cards, flyouts and dialogs
-- Acrylic currently covers desktop context/window menus, the Dock and the Dock
-  launcher; other flyouts and third-party surfaces still need it
+- Acrylic currently covers desktop context/window menus, the Dock and the dock
+  launcher; the default Windows 11-style Start menu applies the same scene-blur
+  Acrylic under the default Windows 11 theme and under Fluent 2. Other flyouts
+  and third-party surfaces still need it
 - Mica/Acrylic use a coarse 3x3 wallpaper sample, not a cached low-resolution
   blur or full-window material
 - Fluent icon font and the full Segoe/Fluent icon set

@@ -1809,7 +1809,7 @@ void kmain(void) {
             const char *wayland_execfn = wayland_session_mode
                 ? "/bin/os-wayland-compositor"
                 : "/bin/os-wayland-framebuffer-demo";
-            const char *wayland_argv[10] = {wayland_execfn};
+            const char *wayland_argv[14] = {wayland_execfn};
             uint64_t wayland_argc = 1;
             if (wayland_session_mode) {
                 wayland_argv[wayland_argc++] = "--server";
@@ -1832,6 +1832,12 @@ void kmain(void) {
                 if (wayland_pointer_settings_smoke_mode)
                     wayland_argv[wayland_argc++] =
                         "--pointer-settings-smoke";
+                const char *start_menu_legacy = 0;
+                uint64_t start_menu_legacy_size = 0;
+                if (boot_module_find("test:start-menu-legacy",
+                                     &start_menu_legacy,
+                                     &start_menu_legacy_size) == 0)
+                    wayland_argv[wayland_argc++] = "--legacy-start-menu";
             } else if (wayland_usb_hid_smoke_mode)
                 wayland_argv[wayland_argc++] = "--usb-hid-smoke";
             else if (wayland_input_smoke_mode)
