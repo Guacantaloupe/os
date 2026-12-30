@@ -288,11 +288,15 @@ The remaining OS blockers are:
 ## Next work
 
 1. Execute the minimal hardware-GL isolation ladder in the
-   [offline design](../evidence/krita/20261230-krita-605-hardware-gl-next-plan.md)
-   (plain Qt window, QQuickWindow, QOpenGLWidget, glFinish/glReadPixels versus
-   raw dmabuf, then Krita canvas/profile and virgl/D3D12 only if needed).
-2. Validate the new default GUI launcher auto-ensure path in the next OS QEMU
-   run; stage a hardware-GL variant only for raw-zero investigation.
+   [hardware-GL isolation plan](../evidence/krita/20261230-krita-605-hardware-gl-next-plan.md).
+   The minimal-probe and hardware-Krita opt-in ESPs are host-prepared; run them
+   only when the data image is free.  See the
+   [Qt probe host preparation record](../evidence/krita/20261230-krita-605-qt-probe-prep.md)
+   for commands, hashes, expected markers and rollback.
+2. For the Krita canvas/client-content split, restore the original
+   `OpenGLRenderer=desktop` config and use the staged hardware-GL ESP; the A2
+   default GUI launcher auto-ensure path is already validated.  Return the
+   image to A2 software config after the test.
 3. Verify input, canvas drawing, KRA save and Desktop Session app-catalog
    integration with the A2 window.
 4. Consider a faster virtualisation path (WHPX/KVM where available) for GUI

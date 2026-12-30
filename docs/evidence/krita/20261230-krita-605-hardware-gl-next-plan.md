@@ -1,7 +1,9 @@
 # Krita 6.0.5 hardware-GL next minimal-isolation plan (offline design)
 
 - Date: 2026-12-30
-- Status: **design only; no QEMU was started for this plan.**
+- Status: **host-prepared minimal Qt probe and hardware-Krita opt-in ESP;
+  no QEMU was started for this isolation round.**  Hardware GL remains
+  **BLOCKED**.
 - Accepted default: the A2 software-Qt/SHM workaround
   ([A2 evidence](20261230-krita-605-a2-software-shm.md)).  Hardware GL remains
   **BLOCKED**.
@@ -89,8 +91,8 @@ The A2 config/backup must remain the default for normal runs.
 ### Harness feasibility
 
 The minimal tests should use the same Qt 6, Wayland QPA and EGL stack bundled
-with Krita 6.0.5.  Two candidate harnesses need an offline feasibility check
-before consuming a QEMU run:
+with Krita 6.0.5.  Two candidate harnesses were assessed offline before
+consuming a QEMU run:
 
 1. A **PyQt6** script using a controlled Python interpreter from the Krita
    runtime, creating a plain QWidget, a QQuickWindow and a QOpenGLWidget; or
@@ -101,6 +103,19 @@ Do not substitute the host Qt/Mesa for the guest stack; that would not test the
 same EGL/QRhi/Wayland path.  The harness should be bootable in place of Krita
 as the smoke launcher, with the existing compositor raw diagnostics and QMP
 watcher.
+
+### Host preparation completed (2026-12-30)
+
+The PyQt6/kritarunner route was chosen: the Krita tree has no standalone Python
+interpreter, and there are no matching Qt 6.11 C++ headers on the host.  The
+prepared probe runs through the guest-staged Krita runtime and creates plain
+QWidget, QQuickView and QOpenGLWidget windows with distinct titles; the
+hardware Qt opt-in is `QSG_RHI_BACKEND=opengl` with `QT_QUICK_BACKEND` unset.
+A separate Krita hardware-GL ESP is stage-prepared with the committed
+`-HardwareGl` launcher for the `OpenGLRenderer=desktop`/client-content side.
+No guest QEMU result exists yet.  Artifacts, hashes, exact commands, expected
+markers and rollback are in
+[the Qt probe host preparation record](20261230-krita-605-qt-probe-prep.md).
 
 ## Suggested execution order and decision tree
 
