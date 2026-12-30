@@ -70,6 +70,22 @@ thread to cancel/join.
 - x86-64 `signalfd` accepts real-time signal masks and returns per-signal
   `si_code`/`si_status`; signalfd reads can drain up to the full 64-signal
   set.
+- A later guest probe run found `signalfd(-1, ...)` returning `EBADF`.  The
+  mask/read paths were not the source: glibc's x86-64 `signalfd` wrapper puts
+  the 32-bit fd in `edi`, so `-1` arrives as `0x00000000ffffffff`, while the
+  kernel cast the argument to `int64_t` and treated it as an invalid existing
+  descriptor.  `linux_signalfd4()` now interprets the fd argument as `int32_t`;
+  the probe also adds a standard-before-RT signalfd read-order check.
+- The next guest run passed the single-record RT signalfd test but a two-record
+  mixed standard/RT read returned only 128 bytes.  `linux_signalfd_read()` was
+  comparing `completed` (bytes, 128) with `record_limit` (records, 2); after one
+  record the `128 < 2` condition ended the loop.  It now computes a
+  `byte_limit = record_limit * sizeof(siginfo)` and loops while
+  `completed < byte_limit`, so one read returns all available pending records
+  up to the caller's record count, matching Linux signalfd semantics.  The
+  probe's failure diagnostic was also corrected: 128 was the `read()` return
+  value, not an errno; it now reports `read=`, `expected=`, both signal numbers
+  and the actual read errno separately.
 - The 64-bit pending masks and 65-entry sender/code/status arrays already
   covered all 64 signals; no new allocation shape was needed.
 
@@ -100,20 +116,29 @@ signal tests:
    or an EOPNOTSUPP pthread_cancel error;
 3. SIGRTMIN and SIGRTMAX handlers, a signal-64 mask restoration check, and
    standard-before-RT/uniform-RT ordering via `rt_sigtimedwait`;
-4. RT `sigtimedwait` and RT `signalfd` checks.
+4. RT `sigtimedwait`, RT `signalfd`, and a mixed standard/RT signalfd order
+   check (standard signal read before the higher-numbered RT signal).
 
 Host validation passes all markers:
 [host probe log](../../linux-glibc-signal/20261230-rt-signal-host-probe.log).
-The guest pre-fix failure is established by the QMP join-wait evidence and
-the signal gate source; the new probe was not booted on the old kernel because
-the QEMU is currently owned by the Windows +wgl desktop run.  A post-fix guest
-run is pending and must reach the final
-`glibc signal probe: PASS` marker.
+The first guest probe run (B6CA kernel) passed `pthread_cancel`, RT handler/mask,
+standard/RT priority and RT sigwait, but failed at `rt-signalfd` with
+`EBADF` (fd-argument bug above, fixed in the 5110 kernel).  The second guest
+probe run (5110 kernel, same probe) passed RT signalfd and failed the new
+two-record read with `read=128`: that was the old byte-count/record-limit bug,
+not an errno.  The current probe kernel
+(`build/isolated-x86_64-kernel-rtsignal-signalfdread`) fixes the read loop and
+the probe now reports read values separately; the guest rerun is pending and
+must reach the final `glibc signal probe: PASS` marker.  The guest pre-fix
+pthread-cancel failure itself is established by the QMP join-wait evidence and
+the signal gate source; the new probe was not booted on the old kernel while
+the QEMU is owned by the Windows +wgl desktop run.
 
 ## Build and validation commands
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-x86_64-kernel-isolated.ps1 -OutputDirectory build\isolated-x86_64-kernel-rtsignal
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-x86_64-kernel-isolated.ps1 -OutputDirectory build\isolated-x86_64-kernel-rtsignal-signalfdread
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-linux-glibc-probe.ps1 -OutputDirectory build\x86-rt-signal-probe -Dynamic -SignalProbe
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-aarch64-kernel-isolated.ps1 -OutputDirectory build\isolated-aarch64-kernel-rtsignal-eval
 ```
@@ -131,19 +156,28 @@ above 31.  Host probe log: [20261230-rt-signal-host-probe.log](../../linux-glibc
 
 ## Build artifacts
 
-- x86-64 kernel: `build/isolated-x86_64-kernel-rtsignal/kernel.elf`,
+- VLC acceptance x86-64 kernel: `build/isolated-x86_64-kernel-rtsignal/kernel.elf`,
   1,856,664 bytes, SHA-256
-  `B6CA5EB7D1879EBA9C1EEE4FCBC5D11018775EA01E359867495738F8D8651162`,
+  `5110E5998FD5BA9B5DD50C1091848B865C79A922E197B4ED4C1B46DBAD907BDB`,
   Limine BLAKE2b-512
-  `5511c62ce4a03ff78c23b8131ce1fb581bea46d6751b33dae5b5e296225392e092815d3ed3256ddc119465e2a29a30cc5b6cfc2c52003d280cea120c5b5fd9c9`
+  `e19c5e8117cbf0cb403026eb9f6ec96445f0a0df7edfb257c0b41c6800680901cb6ff468c93c35bf21309c4782b6a6811ca2a5802c1eebd63fc78c1166e57bff`
   ([kernel manifest](../../../build/isolated-x86_64-kernel-rtsignal.manifest.txt)).
   The existing affinity and x86-64 `rt_sigtimedwait` changes remain.
-- VLC acceptance ESP: `build/wayland-only-vlc-esp-rtsignal` (kernel +
-  unchanged sigwaitfix VLC launcher; 38 Limine paths verify).
+- Signal-probe x86-64 kernel with the multi-record signalfd read fix:
+  `build/isolated-x86_64-kernel-rtsignal-signalfdread/kernel.elf`,
+  1,856,664 bytes, SHA-256
+  `20E290ECBFBDF45309E8F0A123CDC2DD2AC631FF7D3C1A1CD29FBF510A5AB58B`,
+  Limine BLAKE2b-512
+  `a6405c823f9e754ce6fca85c02784db1b21a0c9f3498df308c233197dccc7e67fc62e60decfdf05711bcdc018be42683ec3e2d56c6d866258c271cb7061d278a`
+  ([kernel manifest](../../../build/isolated-x86_64-kernel-rtsignal-signalfdread.manifest.txt)).
+- VLC acceptance ESP: `build/wayland-only-vlc-esp-rtsignal` (the 5110 kernel +
+  unchanged sigwaitfix VLC launcher; 38 Limine paths verify).  It is kept on
+  5110 while the clean VLC acceptance run is in progress; VLC does not use
+  signalfd.
   [manifest](../../../build/wayland-only-vlc-esp-rtsignal.manifest.txt).
-- Guest probe ESP: `build/wayland-only-rt-signal-esp` (kernel + the signal
-  probe as `linux-smoke.elf`; no data disk attached by its run script;
-  38 paths verify).
+- Guest probe ESP: `build/wayland-only-rt-signal-esp` (the signalfdread kernel +
+  the signal probe as `linux-smoke.elf`; no data disk attached by its run
+  script; 38 paths verify).
   [manifest](../../../build/wayland-only-rt-signal-esp.manifest.txt).
 - Pre-fix A/B control ESP: `build/wayland-only-rt-signal-probe-prefix`
   (previous sigwaitfix kernel + the same signal probe), run with
@@ -151,7 +185,7 @@ above 31.  Host probe log: [20261230-rt-signal-host-probe.log](../../linux-glibc
   the pthread-cancel ETIMEDOUT marker.
   [manifest](../../../build/wayland-only-rt-signal-probe-prefix.manifest.txt).
 - Probe binary: `build/x86-rt-signal-probe/glibc-signal-probe.elf`, SHA-256
-  `EB13C497B06F6B65F78E32675A55598D98C8B7122D0DA02FF89D3DDF07E3ED82`.
+  `88812321AEBABA6B919F23D06299B7CDCCF42430CAAC19FDDB5E0A16ABC14263`.
 - AArch64 evaluation compile: `build/isolated-aarch64-kernel-rtsignal-eval/kernel.elf`
   (built exit 0; no RT signal delivery enabled).
 - Prepared run scripts (not executed):

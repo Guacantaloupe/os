@@ -72,9 +72,13 @@ userspace-entry trampoline in
 The previous `signalfd` behavior for blocked signals, `poll`/`read`, and
 edge-triggered epoll is preserved. On x86-64 the signalfd mask may include
 signals 32-64, and `read()` returns the pending `si_code`/`si_status`
-metadata for those signals as it does for standard signals. AArch64 still
-rejects real-time signalfd masks because it has no handler-frame path. Local
-queueing and `signalfd` watch-mask updates advance readiness generations. A
+metadata for those signals as it does for standard signals. A single `read()`
+returns all pending records that fit up to the requested record count (capped
+at 64), with standard signals before real-time signals, matching Linux. The fd
+argument follows the Linux `int` syscall ABI (glibc's `signalfd(-1, ...)` create
+form passes -1 in a 32-bit register). AArch64 still rejects real-time signalfd masks
+because it has no handler-frame path. Local queueing and `signalfd` watch-mask
+updates advance readiness generations. A
 signal queued by another process is visible in the pending set and can be
 read, but its remote queue path does not advance the signalfd generation used
 for EPOLLET wakeups yet.
@@ -154,9 +158,18 @@ Run it as the Linux smoke in the Wayland-only QEMU gate with
 The extended probe now includes a standard `sigwait` regression,
 `pthread_cancel` of a condvar waiter followed by `pthread_timedjoin_np`, RT
 handler/mask-restoration checks (including signal 64), standard/RT ordering,
-RT `sigtimedwait`, and RT `signalfd`.  Host validation passes all of these
-markers: [20261230 host probe log](evidence/linux-glibc-signal/20261230-rt-signal-host-probe.log).
-The guest run is pending; the pre-fix kernel is expected to fail at the
+RT `sigtimedwait`, RT `signalfd`, and a mixed standard/RT signalfd read-order
+check.  Host validation passes all of these markers:
+[20261230 host probe log](evidence/linux-glibc-signal/20261230-rt-signal-host-probe.log).
+The first guest run passed `pthread_cancel`, RT handler/mask, standard/RT
+priority and RT sigwait but failed at `rt-signalfd` with `EBADF`.  The kernel
+now interprets signalfd4's 32-bit fd argument as `int32_t` (glibc passes the
+create form's -1 zero-extended).  The second guest run passed RT signalfd but
+a two-record mixed standard/RT read returned one record (128 bytes) because
+`linux_signalfd_read` compared the copied byte count with the record limit;
+the read loop now uses a byte limit.  The probe's failure diagnostic also
+separates the read result from errno.  The guest rerun with the signalfdread
+kernel/probe is pending.  The pre-fix kernel is expected to fail at the
 `pthread_cancel condvar/timedjoin` marker with ETIMEDOUT or an EOPNOTSUPP
 pthread_cancel error because signal 32 is rejected.
 

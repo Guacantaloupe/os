@@ -910,7 +910,13 @@ static int linux_signalfd4(thread_t *thread, uint64_t fd_argument,
     signal_mask &= ~((1ULL << (LINUX_SIGKILL - 1U)) |
                      (1ULL << (LINUX_SIGSTOP - 1U)));
 
-    int64_t signed_fd = (int64_t)fd_argument;
+    /* The signalfd(2) ABI takes an int fd.  glibc's x86-64 wrapper places a
+     * 32-bit -1 in edi (upper bits zero), so the syscall receives
+     * 0x00000000ffffffff rather than a sign-extended -1.  Interpret the
+     * argument as int32 exactly as Linux does; a 64-bit signed cast would
+     * misclassify the create-fd form as an invalid existing descriptor
+     * (EBADF). */
+    int32_t signed_fd = (int32_t)(uint32_t)fd_argument;
     if (signed_fd < -1) return -LINUX_EINVAL;
     thread_linux_process_t *process = thread->linux_process;
     if (signed_fd >= 0) {
@@ -1117,6 +1123,7 @@ static int64_t linux_signalfd_read(thread_t *thread,
     uint64_t record_limit = length / sizeof(linux_signalfd_siginfo_t);
     if (record_limit > LINUX_SIGNAL_MAX)
         record_limit = LINUX_SIGNAL_MAX;
+    uint64_t byte_limit = record_limit * sizeof(linux_signalfd_siginfo_t);
     thread_linux_process_t *process = thread->linux_process;
     uint64_t lock_flags = spin_lock_irqsave(&process->lock);
     uint64_t descriptor_mask = signalfd->signal_mask;
@@ -1124,7 +1131,11 @@ static int64_t linux_signalfd_read(thread_t *thread,
     spin_unlock_irqrestore(&process->lock, lock_flags);
     uint64_t completed = 0;
     for (;;) {
-        while (completed < record_limit) {
+        /* completed is a byte count and record_limit is a record count; do
+         * not compare them directly.  glibc signalfd reads may request
+         * several records, and Linux returns all available records up to
+         * that limit in one call. */
+        while (completed < byte_limit) {
             uint64_t eligible = descriptor_mask & thread->linux_signal_mask;
             if (!eligible) break;
             uint64_t thread_pending = __atomic_load_n(

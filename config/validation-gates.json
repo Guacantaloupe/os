@@ -921,6 +921,7 @@
             "glibc signal probe: RT ascending priority PASS",
             "glibc signal probe: sigwait RT SIGRTMIN+2 PASS",
             "glibc signal probe: RT signalfd PASS",
+            "glibc signal probe: signalfd standard before RT order PASS",
             "glibc signal probe: PASS",
             "mlibc signalfd blocked SIGUSR1 poll/read PASS",
             "Wayland Linux epoll edge-trigger and one-shot rearm PASS",

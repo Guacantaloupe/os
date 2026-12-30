@@ -50,6 +50,22 @@ static void fail_now(const char *where, int error) {
     _exit(1);
 }
 
+/* A read result is not an errno.  Keep the count, expected size, actual
+ * signal numbers and the read errno separate so a short read is not reported
+ * as "errno=128". */
+static void fail_now_order(const char *where, ssize_t count,
+                           ssize_t expected, uint32_t first,
+                           uint32_t second, int read_errno) {
+    char line[256];
+    int length = snprintf(line, sizeof(line),
+                          "glibc signal probe: FAIL at %s read=%ld expected=%ld "
+                          "signals=%u,%u errno=%d\n",
+                          where, (long)count, (long)expected,
+                          (unsigned)first, (unsigned)second, read_errno);
+    if (length > 0) write_line(line, (size_t)length);
+    _exit(1);
+}
+
 static volatile sig_atomic_t usr1_seen;
 static volatile sig_atomic_t usr2_seen;
 static volatile sig_atomic_t int_seen;
@@ -420,6 +436,42 @@ static void probe_signalfd_rt(int signal_number) {
     fflush(stdout);
 }
 
+/* A signalfd mask containing both a standard and a real-time signal must
+ * deliver the standard signal first; this also exercises the glibc
+ * signalfd(-1, ...) create form whose existing-fd argument is 32-bit. */
+static void probe_signalfd_order(int first, int second, const char *label) {
+    sigset_t set;
+    sigset_t previous;
+    sigemptyset(&set);
+    sigaddset(&set, first);
+    sigaddset(&set, second);
+    if (sigprocmask(SIG_BLOCK, &set, &previous) != 0)
+        fail_now("signalfd-order-block", errno);
+    int fd = signalfd(-1, &set, SFD_CLOEXEC | SFD_NONBLOCK);
+    if (fd < 0)
+        fail_now("signalfd-order-create", errno);
+    if (raise(second) != 0)
+        fail_now("signalfd-order-raise-second", errno);
+    if (raise(first) != 0)
+        fail_now("signalfd-order-raise-first", errno);
+    struct signalfd_siginfo info[2];
+    memset(info, 0, sizeof(info));
+    errno = 0;
+    ssize_t count = read(fd, info, sizeof(info));
+    int read_errno = errno;
+    if (count != (ssize_t)sizeof(info) ||
+        info[0].ssi_signo != (uint32_t)first ||
+        info[1].ssi_signo != (uint32_t)second)
+        fail_now_order("signalfd-order-read", count, (ssize_t)sizeof(info),
+                       info[0].ssi_signo, info[1].ssi_signo, read_errno);
+    if (close(fd) != 0)
+        fail_now("signalfd-order-close", errno);
+    if (sigprocmask(SIG_SETMASK, &previous, NULL) != 0)
+        fail_now("signalfd-order-restore", errno);
+    printf("glibc signal probe: %s PASS\n", label);
+    fflush(stdout);
+}
+
 int main(void) {
     MARKER("glibc signal probe: starting\n");
 
@@ -674,6 +726,8 @@ int main(void) {
     probe_sigwait_self(rt_wait_signal,
                        "sigwait RT SIGRTMIN+2");
     probe_signalfd_rt(rt_fd_signal);
+    probe_signalfd_order(SIGUSR2, rt_high,
+                         "signalfd standard before RT order");
 
     MARKER(final_pass);
     return 0;

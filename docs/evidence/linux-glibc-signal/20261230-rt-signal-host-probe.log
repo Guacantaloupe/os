@@ -25,4 +25,5 @@ glibc signal probe: standard before RT priority PASS
 glibc signal probe: RT ascending priority PASS
 glibc signal probe: sigwait RT SIGRTMIN+2 PASS
 glibc signal probe: RT signalfd PASS
+glibc signal probe: signalfd standard before RT order PASS
 glibc signal probe: PASS

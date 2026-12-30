@@ -2,10 +2,11 @@
 
 ## Status
 
-**sigwaitfix verified in OS; the no-audio control passes; the normal audio
-decoder path still hangs. The hang is now diagnosed as `pthread_join` waiting
-for the decoder thread because glibc's SIGCANCEL=32 was not deliverable; the
-x86-64 real-time-signal fix is built and the guest rerun is pending.** The official Ubuntu 24.04
+**VLC normal headless WAV playback now passes in the OS after the x86-64
+real-time-signal / SIGCANCEL fix.** The earlier hang was diagnosed as
+`pthread_join` waiting for the decoder thread because glibc's SIGCANCEL=32 was
+not deliverable; the fix is verified by both the final `glibc signal probe:
+PASS` and the VLC playback markers. The official Ubuntu 24.04
 `vlc 3.0.20-3build6` package closure is pinned, assembled, and passes host
 `--version`, module-list and headless dummy-output playback probes. The
 materialized runtime was staged into `/root/blender-data-gpt.img:/vlc` on
@@ -33,12 +34,17 @@ kernel fix are in the
 [pthread-cancel/SIGCANCEL fix record](../evidence/vlc/20261230-vlc-pthread-cancel-rt-signal-fix.md):
 `tid60` is in `pthread_join` for `tid62`, whose futex word 62 is the target
 TID, not a lock owner; `tid62` is idle on the empty `p_fifo` condition
-variable.  The new RT-signal kernel and two ESPs are prepared:
-`build/run-wsl-qemu-vlc-rtsignal.sh` for playback and
-`build/run-wsl-qemu-rt-signal-probe.sh` for the signal/cancellation probe.
-The guest reruns are pending while the Windows +wgl QEMU owns the
-accelerator.  There is still **no successful OS VLC playback marker, no VLC
-window, no audio-device test and no GPU context in the OS**.
+variable.  The new RT-signal kernel and two ESPs ran successfully:
+`build/run-wsl-qemu-vlc-rtsignal.sh` produced `headless WAV playback exit
+status 0`, `playback opened/demux/decoder/audio-out-dummy PASS` and
+`vlc-probe PASS`; `build/run-wsl-qemu-rt-signal-probe.sh` ended with
+`glibc signal probe: PASS`.  A signalfd fd-argument ABI bug and a
+two-record signalfd read loop were exposed by the extended probe and fixed in
+the signalfdread kernel.  VLC does not use signalfd, so its playback evidence
+is from the 5110 RT-signal kernel.  See
+[the VLC OS headless-pass record](../evidence/vlc/20261230-vlc-os-rtsignal-pass.md).
+There is still **no VLC window, no real audio-device test and no VLC GPU
+context in the OS**.
 
 Evidence:
 
@@ -468,10 +474,10 @@ Remaining OS work:
    (`build/wayland-only-vlc-esp-rtsignal`,
    `build/run-wsl-qemu-vlc-rtsignal.sh`) and probe ESP/script
    (`build/wayland-only-rt-signal-esp`,
-   `build/run-wsl-qemu-rt-signal-probe.sh`) are prepared; host validation
-   passes.  Guest reruns are pending the QEMU slot.  AArch64 and the int80
-   compat ABI remain safe rejections; AArch64 needs a separate signal-frame
-   implementation for RT signals.
+   `build/run-wsl-qemu-rt-signal-probe.sh`) have both passed in QEMU; the final
+   `glibc signal probe: PASS` and the VLC playback markers are retained in
+   `build/`.  AArch64 and the int80 compat ABI remain safe rejections; AArch64
+   needs a separate signal-frame implementation for RT signals.
 2. Wayland GUI: add Ubuntu's `qtwayland5` package (Qt5 Wayland platform plugin;
    its dependency closure is not in the current no-recommends set), set
    `QT_PLUGIN_PATH`, add a GUI launcher mode, and test a real window, input and
@@ -494,7 +500,6 @@ Remaining OS work:
 7. AArch64 is not addressed: only amd64 packages are pinned.
 8. Integrate VLC and its media handlers into the Desktop Session app catalog.
 
-The system-apps VLC row remains "Partial (OS staged; version passes;
-`sigtimedwait` verified; normal playback pending the SIGCANCEL/RT-signal guest
-rerun)" until the RT-signal fix and VLC retry produce the headless playback
-markers.
+The VLC status is now "Partial (OS staging; `vlc --version` passes; headless
+WAV dummy-output playback passes with the real-time-signal/SIGCANCEL fix and
+the recorded `vlc-probe PASS`; no GUI/audio-device/GPU acceptance yet)".
