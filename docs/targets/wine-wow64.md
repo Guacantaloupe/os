@@ -381,7 +381,7 @@ but that profile has not been built. A successful script run produces
 | --- | --- | --- |
 | Dynamic glibc | `ld-linux-x86-64.so.2` + shared libc/libm/libdl/libpthread/librt, PIE/PT_INTERP relocations, IFUNC, TLS, `dlopen` of Wine Unix libraries | **Partial, substantially verified.** `linux-glibc-dynamic` (commit `8e521ba2`, [evidence](../evidence/linux-glibc-dynamic/20261224-225953.md)) proves `/lib64/ld-linux-x86-64.so.2`, `libc.so.6`, `libm.so.6`, `AT_BASE=0x60000000` and the probe reaching `main`. `linux-glibc-runtime` (commit `07fd6c0f`, [evidence](../evidence/linux-glibc-runtime/20261225-030542.md)) adds staged `libdl.so.2`, `libpthread.so.0`, `librt.so.1`, `libresolv.so.2` and `libgcc_s.so.1` (pinned `libgcc-s1`), plus `dlopen`/`dlsym` and pthread/TLS. Module VFS is flat and the X11/font closure is not staged. |
 | Process creation | `clone`/`fork`/`vfork`/`posix_spawn` with `CLONE_VM` clear, `execve`, `wait4`/`waitid`, correct PID/TID/TGID parent/child relations, cross-process `kill` | **Partial.** fork/exec/wait at `92ab9610` (`linux-glibc-fork`) and posix_spawn/vfork/clone3 at `6ae19cf3` (`linux-glibc-spawn`) are verified ([fork evidence](../evidence/linux-glibc-fork/20261224-233815.md), [spawn evidence](../evidence/linux-glibc-spawn/20261225-004241.md)). `waitid`, process groups, stop/continue, `CLONE_PIDFD`/CGROUP/namespace flags and 32-bit Linux process creation remain missing. Wine uses `posix_spawn` for `wineserver` and `fork`+`execv` for Windows processes. |
-| Signals | `rt_sigaction` with `SA_SIGINFO`, `SA_ONSTACK`, `SA_RESTART`; `sigaltstack`; `rt_sigreturn`; complete user signal frames (registers, segment state, FPU/XSAVE); per-thread masks/pending; `tgkill` across threads; cross-process `kill`; interrupted blocking syscalls; SIGSEGV/SIGILL/SIGFPE/SIGBUS/SIGTRAP/SIGUSR1/SIGUSR2/SIGCHLD/SIGINT | **Partial.** The x86-64 signal slice at `6ae19cf3` passed `linux-glibc-signal` ([evidence](../evidence/linux-glibc-signal/20261225-004241.md), [details](../linux-signals.md)): `rt_sigaction`/signalfd, siginfo/ucontext/mask, altstack, `rt_sigreturn`, fatal defaults, SIGCHLD, cross-process signals and `tgkill` cross-thread delivery. `SA_RESTART`/EINTR wiring, asynchronous delivery to spinning user threads, queued delivery for signals 32-64, stop/continue, compat32 frames and full UID/process-group permissions still remain. |
+| Signals | `rt_sigaction` with `SA_SIGINFO`, `SA_ONSTACK`, `SA_RESTART`; `sigaltstack`; `rt_sigreturn`; complete user signal frames (registers, segment state, FPU/XSAVE); per-thread masks/pending; `tgkill` across threads; cross-process `kill`; interrupted blocking syscalls; SIGSEGV/SIGILL/SIGFPE/SIGBUS/SIGTRAP/SIGUSR1/SIGUSR2/SIGCHLD/SIGINT | **Partial.** The x86-64 signal slice at `6ae19cf3` passed `linux-glibc-signal` ([evidence](../evidence/linux-glibc-signal/20261225-004241.md), [details](../linux-signals.md)): `rt_sigaction`/signalfd, siginfo/ucontext/mask, altstack, `rt_sigreturn`, fatal defaults, SIGCHLD, cross-process signals and `tgkill` cross-thread delivery. `SA_RESTART`/EINTR wiring, asynchronous delivery to spinning user threads, stop/continue, compat32 frames and full UID/process-group permissions still remain. Current source also adds x86-64 real-time signal delivery 32-64 (including SIGCANCEL/SIGSETXID), full 64-bit `rt_sigreturn` mask and RT signalfd; host validation passes and the guest rerun is pending. Multi-instance real-time queueing and AArch64 signal frames remain missing. |
 | Threads, TLS, sync | `clone` with `CLONE_THREAD` plus `CLONE_SETTLS`/`CLONE_CHILD_SETTID`/`CLONE_CHILD_CLEARTID`, futex wait/wake (private/shared/robust), `set_robust_list`, per-thread FS base and GS base, `arch_prctl` `ARCH_SET_FS/GET_FS/SET_GS/GET_GS` | Partial. Thread clone, futex, robust-list and per-thread FS/GS bases exist; commit `2c1cee22` adds `ARCH_SET_GS`/`GET_GS` and int 0x80 set/get_thread_area GDT TLS. The `linux-glibc-runtime` gate verifies glibc pthread create/join with per-thread TLS for the staged DSOs; full thread/signal/futex interactions and compat signal frames remain unverified. |
 | Memory | `mmap`/`mprotect`/`mremap`/`madvise`, `MAP_FIXED` below 4 GiB, `PROT_NONE`, file-backed shared mappings, low-address allocation for i386 PE modules and `wow64cpu` | Partial. The syscalls exist; low-address layout and compatibility-mode mapping are untested. |
 | Unix sockets | AF_UNIX filesystem sockets, `SCM_RIGHTS` fd passing, peer credentials/`SO_PASSCRED` when enabled, server directory ownership/mode checks, record locks | Partial. Socket and fd-passing support exists; Wine's 0700 server-directory ownership checks, uid/mode/umask and `SO_PASSCRED` behavior have not been exercised. |
@@ -566,10 +566,12 @@ failure, not a pass.
    stop/continue, 32-bit Linux process creation and full SIGCHLD/wait semantics
    remain. Wine still needs procfs and a mounted per-user prefix to run.
 3. **User signals are partially implemented.** The x86-64 signal slice at
-   `6ae19cf3` passes `linux-glibc-signal`, but `SA_RESTART`/EINTR wiring,
-   asynchronous delivery to spinning user threads, queued delivery for signals
-   32-64, stop/continue job control, compat32 signal frames and full
-   UID/process-group permissions still remain.
+   `6ae19cf3` passes `linux-glibc-signal`. Current source adds x86-64 real-time
+   signal delivery 32-64 (SIGCANCEL/SIGSETXID), full 64-bit `rt_sigreturn`
+   masks and RT signalfd; host validation passes and the guest rerun is
+   pending. `SA_RESTART`/EINTR wiring, asynchronous delivery to spinning user
+   threads, multi-instance RT queueing, stop/continue job control, compat32
+   signal frames and full UID/process-group permissions still remain.
 4. **New-WoW64 kernel interface is partial.** Commit `2c1cee22` adds
    compat32 entry, `set_thread_area`/`get_thread_area` GDT TLS,
    `ARCH_SET_GS` and `int 0x80` from a 64-bit CS; `modify_ldt`/LDT, compat
@@ -592,7 +594,7 @@ failure, not a pass.
 ## 7. First actionable order
 
 1. Complete the remaining x86-64 signal semantics (`SA_RESTART`/EINTR,
-   async delivery, stop/continue, 32-64 signal delivery) and the W3 Linux
+   async delivery, multi-instance RT queueing, stop/continue) and the W3 Linux
    stack/MAP_FIXED_NOREPLACE/lazy-reservation blockers recorded in
    [w3-wine-console.md](w3-wine-console.md).
 2. Finish and commit the x86 compat32 kernel work: LDT, `set_thread_area`,

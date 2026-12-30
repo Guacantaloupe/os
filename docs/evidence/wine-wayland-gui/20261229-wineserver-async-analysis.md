@@ -155,8 +155,11 @@ The OS documentation (`docs/linux-signals.md`) lists:
   thread spinning entirely in user space is not asynchronously interrupted;
 - blocking syscalls are not interrupted/restarted; generic EINTR handling and
   `SA_RESTART` are not wired;
-- signals 32-64 are accepted by `rt_sigaction` but not delivered; `tkill`,
-  `rt_sigqueueinfo`, and real-time queuing are unsupported;
+- At the time of this analysis, signals 32-64 were accepted by `rt_sigaction`
+  but not delivered; `tkill`, `rt_sigqueueinfo`, and real-time queuing were
+  unsupported.  (2026-12-30: current x86-64 source now delivers signals 32-64,
+  including SIGCANCEL/SIGSETXID; multi-instance real-time queueing and `tkill`
+  remain unsupported.)
 - process groups and full UID/session permission checks are absent.
 
 Wine's client blocks SIGUSR1 and relies on it for thread suspension; the server
@@ -298,8 +301,13 @@ showed no `0x40023be0` user-mode PC, 89 `loaddll:build_module` events loaded,
 and the WGL probe ran. It then failed in Wine's WGL EGL initialization with
 `EGL_KHR_client_get_all_proc_addresses` missing at `choose_pixel_format`.
 Thus this bypass confirms the winedevice/threadpool-worker trigger area but
-leaves the root fix open; the new immediate blocker is EGL library selection.
-See [the no-winedevice run](20261230-windows-blender-no-winedevice.md).
+leaves the root fix open; the new immediate blocker is EGL vendor loading. The
++wgl diagnostic showed an empty libglvnd client extension string and identified
+the missing `libzstd.so.1` vendor dependency; that library was staged and the
+post-fix retest passed the WGL probe with GL 4.3 core on virgl. See
+[the no-winedevice run](20261230-windows-blender-no-winedevice.md),
+[the +wgl run](20261230-windows-blender-wgl.md) and
+[the GL pass](20261230-windows-blender-gl-pass.md).
 
 ## 7. Next diagnostic (v2)
 

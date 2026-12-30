@@ -185,12 +185,21 @@ Reference:
    (`egl_init Failed to find required extension
    EGL_KHR_client_get_all_proc_addresses`, `wine opengl test FAILED at
    choose_pixel_format`, `WINE_GL_PROBE FAILED status=2`, no GL43). The
-   immediate blocker is therefore WGL/EGL library selection, not the
-   wineserver spin or host GL. See
-   [the retest evidence](evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md)
-   and [the no-winedevice run](evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md).
-   **No successful OS Wine OpenGL run and no Windows Blender window/GPU run
-   exist** (see [wine-graphics.md](targets/wine-graphics.md) and
+   follow-up `+wgl` run showed an **empty** `EGL client extensions` string:
+   libglvnd loaded no EGL vendor because the Mesa vendor chain needs
+   `libzstd.so.1`, which was missing from the Wine runtime. The library was
+   staged into `/data/wine-runtime/lib` (no new ESP). The post-fix +wgl retest
+   then **passed the WGL probe**:
+   `wine opengl test PASS`, `CONTEXT=core43`,
+   `GL_RENDERER=virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))`,
+   `GL_VERSION=4.3 (Core Profile) Mesa 26.3.1`, `WINE_GL_PROBE PASS`,
+   `GL43=1`. See
+   [the retest evidence](evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md),
+   [the no-winedevice run](evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md),
+   [the +wgl run](evidence/wine-wayland-gui/20261230-windows-blender-wgl.md) and
+   [the GL pass](evidence/wine-wayland-gui/20261230-windows-blender-gl-pass.md).
+   **No Windows Blender window/GPU run exists yet** (the diagnostic launcher
+   runs only the GL probe; see [wine-graphics.md](targets/wine-graphics.md) and
    [windows-blender-volume.md](targets/windows-blender-volume.md)).
    SteamSetup is not a support claim either.
 8. **No real vendor GPU drivers.** The VirtIO-GPU path is a virtualized target.
@@ -343,10 +352,16 @@ Reference:
   probe to run; it failed in Wine's EGL init with `Failed to find required
   extension EGL_KHR_client_get_all_proc_addresses`, `wine opengl test FAILED
   at choose_pixel_format`, `WINE_GL_PROBE FAILED status=2`, after 89
-  `loaddll:build_module` events and no GL43. The immediate blocker is now
-  WGL/EGL library selection. The OS still needs a clean full-profile package,
-  the intended glibc GLVND/libEGL_mesa stack to be the one Wine loads, XKB data
-  for keyboard input, and a virgl GL 4.3-capable host. See
+  `loaddll:build_module` events and no GL43. The +wgl diagnostic then showed an
+  empty EGL client extension string, confirming libglvnd had loaded no vendor;
+  the vendor chain needed `libzstd.so.1`, absent from the runtime. That library
+  has been staged into `/data/wine-runtime/lib/libzstd.so.1`. The post-fix +wgl
+  retest then **passed**: `CONTEXT=core43`,
+  `GL_RENDERER=virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))`,
+  `GL_VERSION=4.3 (Core Profile) Mesa 26.3.1`, `WINE_GL_PROBE PASS`, `GL43=1`.
+  The WGL/OpenGL blocker is cleared for the probe; the OS still needs a
+  Windows Blender window/probe, XKB data for keyboard input, and a clean
+  full-profile package. See
   [wine-graphics.md](targets/wine-graphics.md),
   [windows-blender-volume.md](targets/windows-blender-volume.md),
   [windows-blender-wine-diagnostics.md](targets/windows-blender-wine-diagnostics.md)

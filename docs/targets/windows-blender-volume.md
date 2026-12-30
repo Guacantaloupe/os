@@ -17,9 +17,10 @@ claim.
 - SHA-256 after the two 2026-12-29 OS runs, the 2026-12-30 host-GL/
   diagnostic/fixed-kernel runs, v2 override staging and the current
   `prewarmed-no-menubuilder-trace`/`+loaddll` profile staging, after the
-  no-winedevice run, the `prewarmed-no-winedevice-wgl` profile addition and
-  the profile-switch/rollback verification:
-  `1198732b80755ae6a1dd56024986978dbf931b43f7d4610167278451a7c79280`.
+  no-winedevice and +wgl runs, the `prewarmed-no-winedevice-wgl` profile
+  addition, the `libzstd.so.1` runtime fix, the GL 4.3 pass and the
+  profile-switch/rollback verification:
+  `5f27bf61a871a314731a4a594eb2421f668d98341fa86c890dbc0caea58593f0`.
 - Filesystem: ext4, 1024-byte blocks, feature set
   `has_journal dir_index filetype extent sparse_super large_file` (the same
   minimal feature set as the existing 4 GiB OS data images).
@@ -36,7 +37,7 @@ Layout inside the ext4 (the OS mounts it at `/data`):
 | --- | --- |
 | `/data/system/wine/11.0` | pinned `wayland-gui` Wine 11.0 package with the three GL overlay modules |
 | `/data/wine-runtime/gl` | OS-source glibc Mesa 26.3.1 (libEGL, libEGL_mesa, libgallium, DRI virtio_gpu, GBM, Wayland/EGL DSOs) |
-| `/data/wine-runtime/lib` | 17-DSO Wine GUI closure (Wayland/xkb/font/fontconfig/std++ etc.) renamed from `gui-*` |
+| `/data/wine-runtime/lib` | 18-DSO Wine GUI closure (Wayland/xkb/font/fontconfig/std++/libzstd etc.) renamed from `gui-*`; `libzstd.so.1` added by the +wgl fix |
 | `/data/wine-runtime/egl_vendor.json` | EGL vendor JSON pointing at `/data/wine-runtime/gl/libEGL_mesa.so.0` |
 | `/data/blender-win` | official Windows Blender 5.2.6 tree (906 MiB; `blender.exe` 113,106,392 bytes) |
 | `/data/archives` | retained `blender-5.2.6-windows-x64.zip` (405,737,032 bytes) |

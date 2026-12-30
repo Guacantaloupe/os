@@ -9,14 +9,15 @@ evidence, not an OS, GPU-window or Windows Blender acceptance result.
 - 8,591,000,064 bytes; SHA-256 after the two 2026-12-29 OS runs, the
   2026-12-30 host-GL/diagnostic/fixed-kernel runs, v2 override staging and the
   current `prewarmed-no-menubuilder-trace`/`+loaddll` profile staging, after
-  the no-winedevice run, the `prewarmed-no-winedevice-wgl` profile addition
-  and the profile-switch/rollback verification:
-  `1198732b80755ae6a1dd56024986978dbf931b43f7d4610167278451a7c79280`.
+  the no-winedevice and +wgl runs, the `prewarmed-no-winedevice-wgl` profile
+  addition, the `libzstd.so.1` runtime fix, the GL 4.3 pass and the
+  profile-switch/rollback verification:
+  `5f27bf61a871a314731a4a594eb2421f668d98341fa86c890dbc0caea58593f0`.
 - 8192 MiB OS_DATA GPT partition; ext4 with 1024-byte blocks and features
   `has_journal dir_index filetype extent sparse_super large_file`.
 - The shared `/root/blender-data-gpt.img` used by Krita was not modified.
 - Inside `/data`: `system/wine/11.0` (wayland-gui + GL overlay),
-  `wine-runtime/gl` (OS-source glibc Mesa 26.3.1), `wine-runtime/lib` (17-DSO
+  `wine-runtime/gl` (OS-source glibc Mesa 26.3.1), `wine-runtime/lib` (18-DSO
   Wine GUI closure), `wine-runtime/egl_vendor.json`, `blender-win` (official
   Windows Blender 5.2.6), `archives/blender-5.2.6-windows-x64.zip`,
   `tests` (probes + both static launchers), prewarmed prefix

@@ -18,6 +18,16 @@ fails in Wine's WGL EGL init with
 EGL_KHR_client_get_all_proc_addresses` (`WINE_GL_PROBE FAILED status=2
 marker=0`); see
 [the no-winedevice run](../evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md).
+The follow-up `+wgl` run printed an **empty** `EGL client extensions` string.
+That is libglvnd's behavior when no EGL vendor loaded; the Mesa vendor chain
+needs `libzstd.so.1`, which was missing from the Wine runtime volume. The
+missing library was staged into `/data/wine-runtime/lib/libzstd.so.1`; no new
+ESP was needed. The post-fix retest then **passed**:
+`wine opengl test PASS`, `CONTEXT=core43`, `GL_RENDERER=virgl (D3D12 ...)`,
+`GL_VERSION=4.3 (Core Profile) Mesa 26.3.1`, `WINE_GL_PROBE PASS`, `GL43=1`.
+See
+[the +wgl run](../evidence/wine-wayland-gui/20261230-windows-blender-wgl.md)
+and [the GL pass](../evidence/wine-wayland-gui/20261230-windows-blender-gl-pass.md).
 See
 [the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md),
 [windows-blender-volume.md](windows-blender-volume.md) and
@@ -226,6 +236,25 @@ That requires a kernel rebuild and a new ESP; it was not done here.
   run was extended past 30 minutes because it was still progressing and stopped
   after the GL result; details in
   [the no-winedevice run](../evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md).
+- The `prewarmed-no-winedevice-wgl` run
+  (`build/windows-blender-gl-qemu-20261230T140110Z/`) recorded 86
+  `loaddll:build_module` events (last `ole32.dll`) and 23 sample blocks. Its
+  `+wgl` trace showed `EGL client extensions:` followed by no names, then the
+  same failed extension check. libglvnd returns an empty client extension
+  string with zero vendors; the vendor chain needed `libzstd.so.1`, absent from
+  the Wine runtime. `libzstd.so.1` was then staged into
+  `/data/wine-runtime/lib` (no new ESP). Details in
+  [the +wgl run](../evidence/wine-wayland-gui/20261230-windows-blender-wgl.md).
+- The post-libzstd +wgl retest
+  (`build/windows-blender-gl-qemu-20261230T143707Z/`) **passed**: 88
+  `loaddll:build_module` events (last `winewayland.drv`), 39 sample blocks, two
+  threadpool retirements, no wineserver spin, and the probe marker
+  `wine opengl test PASS` / `CONTEXT=core43` /
+  `GL_RENDERER=virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))` /
+  `GL_VERSION=4.3 (Core Profile) Mesa 26.3.1`; launcher markers
+  `WINE_GL_PROBE PASS` and `GL43=1`. The runner reported `PASS` and stopped
+  QEMU. Details in
+  [the GL pass](../evidence/wine-wayland-gui/20261230-windows-blender-gl-pass.md).
 - The active `prewarmed-no-menubuilder-trace` and the bypass profiles now add
   `+loaddll` while retaining `+threadpool,+server,+sync,err+all` and disabling
   `winemenubuilder.exe`; `prewarmed-no-winedevice` is the spin-bypass profile.

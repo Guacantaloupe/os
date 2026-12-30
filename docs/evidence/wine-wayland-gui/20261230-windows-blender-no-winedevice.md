@@ -32,8 +32,12 @@ EGL_KHR_client_get_all_proc_addresses`. No `GL43`/`CONTEXT`/`GL_RENDERER`/
   After the offline analysis, the new diagnostic profile
   `prewarmed-no-winedevice-wgl` (SHA-256
   `cf46f49beb7c3eff20cd81c6708f123207c9d0e0110e2b448febf9d16833f6d0`) was
-  staged while keeping active `prewarmed-no-menubuilder-trace`; current volume
-  SHA-256 `1198732b80755ae6a1dd56024986978dbf931b43f7d4610167278451a7c79280`.
+  staged while keeping active `prewarmed-no-menubuilder-trace`. The follow-up
+  +wgl run is in
+  [20261230-windows-blender-wgl.md](20261230-windows-blender-wgl.md); it found
+  the missing `libzstd.so.1` dependency, which was then staged and followed by
+  [the GL pass](20261230-windows-blender-gl-pass.md). Current volume SHA-256
+  `5f27bf61a871a314731a4a594eb2421f668d98341fa86c890dbc0caea58593f0`.
 
 ## Spin/progress result
 

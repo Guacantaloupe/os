@@ -1,7 +1,8 @@
 # Wine 11.0 graphics path for Windows Blender (OpenGL over Wayland/EGL)
 
-Status: **the OpenGL path is built and host-validated; not yet an OS result**
-(2026-12-29). The pinned `wayland-gui` Wine 11.0 package was configured with
+Status: **the OpenGL path is host-validated and now has an OS WGL/GL 4.3
+pass; no Windows Blender window yet** (2026-12-30). The pinned `wayland-gui`
+Wine 11.0 package was configured with
 `--without-opengl`. In Wine 11.0 that switch removes EGL from the Wayland
 driver (`HAVE_LIBWAYLAND_EGL` gates the `wl_egl_window_*` calls in
 `dlls/winewayland.drv/opengl.c`) and removes `SONAME_LIBEGL` from `win32u.so`,
@@ -15,13 +16,16 @@ path. Overlaid on the pinned package, the new probe
 WSL2, requested a core-profile 4.3 context, reported
 `llvmpipe (LLVM 20.1.2, 256 bits)` / `4.5 (Core Profile) Mesa 25.2.8` and
 exited 0. This is host-only evidence. The 8 GiB Windows Blender data volume is
-now staged and has been booted twice under QEMU: after fixing the AHCI LBA48
+now staged and has been booted under QEMU: after fixing the AHCI LBA48
 HOB mapping, `/data` mounted and the x86_64 Wine process started, but the GL
 probe stalled before any marker and the run timed out. The later
 `prewarmed-no-winedevice` profile bypassed the wineserver async spin and got
-the probe to run; it now fails in Wine's WGL EGL init with a missing
-`EGL_KHR_client_get_all_proc_addresses` client extension. **No OS Wine GL pass,
-no Windows Blender window/GPU run and no QEMU marker exist yet.** The regular
+the probe to run; it initially failed in Wine's WGL EGL init with a missing
+`EGL_KHR_client_get_all_proc_addresses` client extension. After the missing
+`libzstd.so.1` vendor dependency was supplied, the OS retest **passed** with
+`CONTEXT=core43`, `GL_RENDERER=virgl (D3D12 ...)`, `GL_VERSION=4.3 (Core
+Profile) Mesa 26.3.1`, `WINE_GL_PROBE PASS` and `GL43=1`. **A Windows Blender
+window/GPU run has not yet been performed.** The regular
 full-profile build is
 `scripts/build-wine-wow64.sh --profile wayland-gui-gl`; the artifacts used for
 this result are the targeted overlay described below.
@@ -146,12 +150,20 @@ the overlay is under `build/wine-wayland-gl-overlay/`.
    clock/futex/SYS_EXIT-fixed kernel still hit the same wineserver PC; see
    [the retest evidence](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md).
    The `prewarmed-no-winedevice` run then **bypassed the spin** and reached
-   the WGL probe, but it fails in Wine's `egl_init` because
-   `EGL_KHR_client_get_all_proc_addresses` is missing; the probe reports
-   `WINE_GL_PROBE FAILED status=2` at `choose_pixel_format`, with no GL43. The
-   immediate blocker is now WGL/EGL library selection, not the wineserver spin
-   or host GL; see
-   [the no-winedevice run](../evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md).
+   the WGL probe; it initially failed in Wine's `egl_init` because
+   `EGL_KHR_client_get_all_proc_addresses` was missing and the probe reported
+   `WINE_GL_PROBE FAILED status=2` at `choose_pixel_format`. The follow-up
+   `+wgl` run printed an **empty** `EGL client extensions` string: libglvnd
+   loaded no vendor because its Mesa vendor chain needs `libzstd.so.1`, which
+   was missing from `/data/wine-runtime`. That library was staged into
+   `/data/wine-runtime/lib`. The post-fix retest then **passed**:
+   `wine opengl test PASS`, `CONTEXT=core43`,
+   `GL_RENDERER=virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))`,
+   `GL_VERSION=4.3 (Core Profile) Mesa 26.3.1`, `WINE_GL_PROBE PASS`,
+   `GL43=1`. No Windows Blender window has been started yet. See
+   [the no-winedevice run](../evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md),
+   [the +wgl run](../evidence/wine-wayland-gui/20261230-windows-blender-wgl.md)
+   and [the GL pass](../evidence/wine-wayland-gui/20261230-windows-blender-gl-pass.md).
    The known-passing Linux Blender GL 4.3 run has the same GtkGLArea/
    `eglMakeCurrent` warnings, so they are not evidence of guest virgl failure.
    See
