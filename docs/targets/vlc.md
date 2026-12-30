@@ -2,12 +2,12 @@
 
 ## Status
 
-**Host bring-up only.**  The official Ubuntu 24.04 `vlc 3.0.20-3build6`
-package closure is pinned, assembled, and passes host `--version`, module-list
-and headless dummy-output playback probes.  It is **not yet staged on the OS
-`/data` image and has not run inside the OS**: there is no OS QEMU probe, no
-Wayland window, no audio-device test and no GPU context yet.  The shared data
-image was not modified in this phase.
+**Staged into the OS data image; no OS QEMU run yet.** The official Ubuntu
+24.04 `vlc 3.0.20-3build6` package closure is pinned, assembled, and passes host
+`--version`, module-list and headless dummy-output playback probes. The
+materialized runtime was staged into `/root/blender-data-gpt.img:/vlc` on
+2026-12-29. There is still **no OS QEMU probe, no VLC window, no audio-device
+test and no GPU context in the OS**.
 
 Evidence:
 
@@ -17,6 +17,7 @@ Evidence:
 - [headless playback log](../evidence/vlc/20261229-vlc-host-launcher-probe.log)
 - [full host module list](../evidence/vlc/20261229-vlc-host-module-list.txt)
 - [stage-script self-test on a throwaway image](../evidence/vlc/20261229-vlc-host-stage-selftest.log)
+- [OS data-image staging record](../evidence/vlc/20261229-vlc-os-staging.txt)
 
 ## Package base: no official Linux AppImage
 
@@ -164,53 +165,52 @@ of this `/data` `LD_PRELOAD` has not been tested in QEMU.
 
 ## OS staging and remaining work
 
-The shared data image `/root/blender-data-gpt.img` is a 4 GiB ext4 image at
-offset 1 MiB.  At the time of this check it had 528,240 KiB (~516 MiB) free, no
-`/vlc` directory, and was attached to several loop devices by other work; its
-journal also required recovery.  The stage script refuses to modify an attached
-image, so **no image write was made**.  The OS-ready VLC tree (~297 MiB) would
-consume most of the remaining space; with the script's 64 MiB reserve it needs
-about 361 MiB, leaving roughly 215 MiB after the merge.  Coordinate with the
-other image users and free space before merging.  Materializing every symlink
-is the safer complete tree; skipping the 24 symlink names that are not in any
-`DT_NEEDED` set (unversioned development links, intermediate Qt version links
-and some optional modules) would save about 29 MiB but was not applied.
+On 2026-12-29 the materialized VLC tree was staged into the shared
+`/root/blender-data-gpt.img` at `/vlc` with:
+`scripts/stage-linux-vlc-image.sh --image /root/blender-data-gpt.img --runtime /root/vlc-3.0.20/runtime --no-backup`.
+The script reported 304,197 KiB staged, 524,159 KiB free before and 218,881 KiB
+free after (including its 64 MiB reserve). A read-only mount confirmed
+`/vlc/usr/bin/vlc` and `/vlc`; `df` reported about 214 MiB free. The image was
+not attached to a loop device or mounted by another process when staging ran.
+The resulting image SHA-256 is
+`22685af3d64740fe61bebf1f32eef4447d0774125045a87c8caf69091c97c155`.
+The `/users/vlc` HOME tree is created by the VLC launcher, not staged by this
+script. `--no-backup` was used because host disk space is tight; there is no
+pre-VLC copy of this image. A second stage is refused because `/vlc` already
+exists.
 
 The stage script was self-tested on a throwaway 1.5 GiB ext4 image: it staged
 the materialized tree with zero symlinks and zero hard links, preserved an
 existing `/blender` file, and refused a second run because `/vlc` already
-existed.  The shared data image was not involved.
+existed.
 
 Remaining OS work:
 
-1. Run `scripts/stage-linux-vlc-image.sh` when the shared image is free; it
-   backs up by default and refuses to replace an existing `/vlc`.
-2. Boot the x86-64 Wayland-only profile with
+1. Boot the x86-64 Wayland-only profile with
    `-LinuxSmokeImage build/vlc-launcher/vlc-launcher.elf` and the VLC-staged
    data image attached as `/data`; require the version, module and headless
-   playback markers in OS serial output.  QEMU was deliberately not started in
-   this phase.
-3. Wayland GUI: add Ubuntu's `qtwayland5` package (Qt5 Wayland platform plugin;
+   playback markers in OS serial output. This OS QEMU probe has not run yet.
+2. Wayland GUI: add Ubuntu's `qtwayland5` package (Qt5 Wayland platform plugin;
    its dependency closure is not in the current no-recommends set), set
    `QT_PLUGIN_PATH`, add a GUI launcher mode, and test a real window, input and
    video output on virtio-gpu.  The current `gl`/`egl_wl`/`wl_shm` modules only
    prove compiled-in support.
-4. Audio: the `pulse` and `alsa` plugins load, but the OS has no audio service
+3. Audio: the `pulse` and `alsa` plugins load, but the OS has no audio service
    or device path (`Recorder` is still Missing).  Headless probes use the dummy
    audio output.  Add a virtio-sound/ALSA or PulseAudio service and retest real
    output.
-5. Codecs and media: the pinned closure includes FFmpeg 6.1 (`libavcodec60`) and
+4. Codecs and media: the pinned closure includes FFmpeg 6.1 (`libavcodec60`) and
    VLC's native modules; only a generated PCM WAV (and, in an earlier host
    check, a 64x64 BMP) has been played.  No H.264/HEVC/VP9/AV1 or container
    acceptance has been run on the OS.
-6. GPU: `/data/blender/lib` already provides Mesa 26.3.1, GLVND, EGL/GL and the
+5. GPU: `/data/blender/lib` already provides Mesa 26.3.1, GLVND, EGL/GL and the
    virtio_gpu DRI driver, and the launcher sets the same Mesa environment as
    the Krita/Blender launchers, but no GPU context was created in this phase.
    The OS QEMU wayland-only acceptance remains open.
-7. Update to 3.0.24 (source build or glibc 2.39-compatible package) and consider
+6. Update to 3.0.24 (source build or glibc 2.39-compatible package) and consider
    `ALLOW_RUN_AS_ROOT` to remove the uid shim.
-8. AArch64 is not addressed: only amd64 packages are pinned.
-9. Integrate VLC and its media handlers into the Desktop Session app catalog.
+7. AArch64 is not addressed: only amd64 packages are pinned.
+8. Integrate VLC and its media handlers into the Desktop Session app catalog.
 
 The system-apps VLC row remains "Missing in the OS (host bring-up only)" until
-step 2 produces an OS marker.
+the OS QEMU probe produces an OS marker.

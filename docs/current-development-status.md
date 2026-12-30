@@ -21,6 +21,32 @@
   observed in the USB HID log. See
   [mouse QEMU evidence](evidence/input/20261229-mouse-qemu.md) and the
   [mouse target](targets/mouse.md).
+- **VLC runtime staged into the OS data image.** The materialized Ubuntu 24.04
+  VLC 3.0.20 runtime (304,197 KiB) is now at `/vlc` in
+  `/root/blender-data-gpt.img`; `/users/vlc` is created by the VLC launcher.
+  The image was staged with `--no-backup` and now has about 214 MiB free; its
+  SHA-256 is
+  `22685af3d64740fe61bebf1f32eef4447d0774125045a87c8caf69091c97c155`.
+  The OS QEMU probe, VLC window, audio and GPU context are still pending. See
+  [VLC evidence](evidence/vlc/20261229-vlc-os-staging.txt) and
+  [VLC target](targets/vlc.md).
+- **Windows Blender OS bring-up preconditions.** An 8 GiB OS_DATA volume with
+  official Windows Blender 5.2.6, Wine 11.0 `wayland-gui`, the GL overlay and
+  OS-source glibc Mesa was staged; host WGL core-4.3 and
+  `blender.exe --version` pass. The AHCI LBA48 HOB mapping was fixed (commit
+  `4f43bb8ac`), after which the OS mounted the volume and reached the Wine GL
+  probe. The OS run timed out at the probe with no
+  `WINE_GL_PROBE`/`GL43` marker; host `GtkGLArea`/`eglMakeCurrent` warnings
+  also occur in the known-good clean GL 4.3 run and are not proof of guest
+  failure. A WINEDEBUG/per-CPU-sample diagnostic launcher and clean/prewarmed
+  prefix profiles are staged but not run. No OS GPU or Windows Blender result
+  exists yet. See
+  [Windows Blender diagnostics](targets/windows-blender-wine-diagnostics.md).
+- **Krita GUI:** the latest ESP2 diagnostic run was terminated after about seven
+  minutes when the host QEMU display path delivered signal 1; the guest did not
+  reach `sitecustomize`. The earlier 37-minute run remains evidence of a guest
+  hang, but clone3 is ruled out. A rerun with a stable host display is pending;
+  no Krita window exists in the OS yet.
 - **Linux Blender clean GL 4.3 headless pass.** The official Blender 5.2.6
   headless probe now reports `BLENDER_GPU_VERSION 4.3 (Core Profile) Mesa
   26.3.1` with no `MESA_GL_VERSION_OVERRIDE`, `virgl (D3D12 (NVIDIA GeForce RTX

@@ -1,0 +1,41 @@
+VLC OS data-image staging — 2026-12-29
+
+Command:
+  scripts/stage-linux-vlc-image.sh \
+    --image /root/blender-data-gpt.img \
+    --runtime /root/vlc-3.0.20/runtime \
+    --no-backup
+
+Output:
+  Materializing /root/vlc-3.0.20/runtime ...
+  OS-ready VLC tree: 304197 KiB (~297 MiB), removed 1 dangling symlink(s).
+  Skipping image backup (--no-backup).
+  Free space before: 524159 KiB; reserve: 65536 KiB.
+  Free space after:  218881 KiB.
+  Staged VLC runtime into /root/blender-data-gpt.img:/vlc
+
+Image:
+  /root/blender-data-gpt.img
+  size: 4.1 GiB
+  SHA-256 after staging:
+    22685af3d64740fe61bebf1f32eef4447d0774125045a87c8caf69091c97c155
+
+Read-only mount verification:
+  /vlc/usr/bin/vlc exists (14,640 bytes, official Ubuntu VLC binary)
+  /vlc directory exists
+  filesystem free: 214 MiB (df)
+  /users exists; /users/vlc is not staged and is created by the VLC launcher
+  (make_dir HOME_DIR before exec)
+
+The image was not attached to a loop device or mounted by another process when
+the stage script ran. The active Windows Blender QEMU uses the separate
+/root/windows-blender-data-gpt.img image. Krita was not running.
+
+Limits:
+  The OS QEMU run has not been performed yet.
+  No VLC window, audio device, codec or GPU context has been verified in the OS.
+  The image has only about 214 MiB free after staging; the stage script refuses
+  a second run because /vlc already exists. A re-stage needs a rebuilt image or
+  explicit removal of /vlc first.
+  The --no-backup run intentionally did not create a pre-VLC image copy because
+  host disk space is tight.
