@@ -1,0 +1,31 @@
+Host glibc 2.39 sigwait path (Ubuntu 24.04 WSL2), used by VLC 3.0.20 main:
+glibc libc.so.6: sigwait -> __sigtimedwait -> syscall 128 (0x80)
+with sigsetsize 8 (r10d = 8).
+
+sigwait disassembly (call site):
+  00000000000456bf  call   45f80 <__sigtimedwait@@GLIBC_PRIVATE>
+  00000000000456c4  test   %eax,%eax
+  00000000000456c6  js     456a8      ; retry while errno == EINTR
+  00000000000456c8  mov    -0xb0(%rbp),%eax
+  00000000000456ce  mov    %eax,0x0(%r13) ; *sig = si_signo
+
+__sigtimedwait:
+  0000000000045f9b  mov    $0x8,%r10d
+  0000000000045fa1  mov    $0x80,%eax
+  0000000000045fa6  syscall
+
+VLC bin/vlc.c ignores the sigwait() return value:
+    int signum;
+    sigwait (&set, &signum);
+and then proceeds to libvlc_release().
+
+The VLC probe2 serial log shows main libvlc exiting before the input read
+(path /data/users/vlc/tmp/vlc-probe.wav), while the filesystem access module
+successfully opened the file and logged no read error.  A host LD_PRELOAD
+override making sigwait() fail reproduces the exact OS sequence:
+docs/evidence/vlc/20261230-vlc-host-no-sigwait-repro.log.
+
+Kernel fix:
+- x86-64 rt_sigtimedwait implemented in kernel/src/syscall/syscall.c.
+- LINUX_X86_64_SYS_RT_SIGTIMEDWAIT = 128 in kernel/include/abi/linux_x86_64.h.
+- The new x86-64 kernel build contains symbol linux_x86_64_rt_sigtimedwait.

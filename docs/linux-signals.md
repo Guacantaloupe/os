@@ -24,6 +24,12 @@ userspace-entry trampoline in
   cannot be blocked. Standard signals 1-31 are coalesced pending bits with
   sender/code/status metadata; local queueing and mask changes advance the
   existing `signalfd` readiness generations.
+- x86-64 `rt_sigtimedwait` is implemented (glibc `sigwait`/`sigwaitinfo`/
+  `sigtimedwait`). It selects pending blocked standard signals from the thread
+  or process pending sets, fills the Linux `siginfo` layout, supports a timeout
+  (EAGAIN on expiry), and waits with a short polling sleep so a signal queued
+  by another thread wakes it. The syscall is dispatched without the process
+  spinlock. AArch64 does not implement it yet.
 - `kill` and `tgkill` support self, sibling threads, and direct parent/child
   targeting (or PID 0 for the caller's thread group). There is no UID/session
   model yet, so other targets are denied. Process groups (`kill(-pgid, ...)`),
@@ -102,8 +108,8 @@ build/linux-exit-wait-probe/glibc-thread-exit-wait-probe.elf` and
 - Process groups, UID/session permission checks, stop/continue job control,
   `SA_NOCLDSTOP`/`SA_NOCLDWAIT`, and complete `SIGCHLD` stop/continue
   semantics are absent.
-- `rt_sigpending`, `sigsuspend`, `pause`, `sigtimedwait`, `tkill`, and
-  `rt_sigqueueinfo` are not implemented.
+- `rt_sigpending`, `sigsuspend`, `pause`, `tkill`, and `rt_sigqueueinfo` are
+  not implemented. AArch64 `rt_sigtimedwait` is also not implemented.
 - AArch64 keeps the older self-target/default-fatal signal subset; only the
   x86-64 path implements user signal frames.
 
@@ -125,3 +131,9 @@ The Wayland epoll/signalfd smoke keeps SIGUSR1 blocked while it checks
 signalfd queue and watch-mask transitions. It no longer expects a pending
 default-fatal signal to survive `SIG_UNBLOCK`; Linux delivers the signal at
 that point, so the old unblock/reblock assertion would terminate the process.
+
+The VLC launcher's default probe checks `sigtimedwait({SIGUSR1}, 100 ms)` with
+SIGUSR1 blocked: Linux returns EAGAIN after the timeout, while a missing
+syscall returns ENOSYS immediately. The VLC signal-wait investigation and the
+host LD_PRELOAD reproduction are in the
+[VLC sigwait root-cause record](evidence/vlc/20261230-vlc-sigwait-root-cause.md).

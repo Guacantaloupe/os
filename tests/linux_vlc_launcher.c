@@ -28,6 +28,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -337,6 +339,43 @@ static int probe_wav_child_read(const char *path)
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return -1;
     return 0;
 }
+
+/* VLC's main thread uses glibc sigwait(), which is rt_sigtimedwait(2).  A
+ * missing syscall makes sigwait() return immediately; VLC then starts
+ * libvlc_release() before the input thread can read the file.  This probe
+ * checks the same syscall with a short timeout and no pending signal: Linux
+ * returns EAGAIN after the timeout, while an unimplemented syscall returns
+ * ENOSYS immediately. */
+static int signal_wait_probe(void)
+{
+    sigset_t set;
+    sigset_t previous;
+    struct timespec timeout = { .tv_sec = 0, .tv_nsec = 100000000L };
+    int result;
+    int saved_errno;
+
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    if (sigprocmask(SIG_BLOCK, &set, &previous) != 0) {
+        printf("linux-vlc: sigtimedwait FAIL block errno=%d (%s)\n", errno,
+               strerror(errno));
+        fflush(stdout);
+        return -1;
+    }
+    errno = 0;
+    result = sigtimedwait(&set, NULL, &timeout);
+    saved_errno = errno;
+    (void)sigprocmask(SIG_SETMASK, &previous, NULL);
+    if (result == -1 && saved_errno == EAGAIN) {
+        printf("linux-vlc: sigtimedwait PASS\n");
+        fflush(stdout);
+        return 0;
+    }
+    printf("linux-vlc: sigtimedwait FAIL result=%d errno=%d (%s)\n", result,
+           saved_errno, strerror(saved_errno));
+    fflush(stdout);
+    return -1;
+}
 #endif
 
 #if defined(VLC_MODULE_PROBE)
@@ -497,6 +536,8 @@ int main(int argc, char **argv)
         };
         char *log_text;
         int playback_failed = 0;
+
+        (void)signal_wait_probe();
 
         /* Write the fixture before the version probe so any writeback has the
          * version run's duration to settle, and verify it both in this process

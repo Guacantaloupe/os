@@ -130,7 +130,7 @@ $expected = if ($VersionOnly) {
 } elseif ($Modules) {
     'Expected markers: module gl/egl_wl/wl_shm/pulse/alsa/avcodec/wav/dummy PASS, linux-vlc: vlc-modules PASS'
 } else {
-    'Expected markers: VLC version 3.0.20 Vetinari, probe-wav PASS, probe-wav-child PASS, playback opened/demux/decoder/audio-out-dummy PASS, linux-vlc: vlc-probe PASS'
+    'Expected markers: VLC version 3.0.20 Vetinari, sigtimedwait PASS, probe-wav PASS, probe-wav-child PASS, playback opened/demux/decoder/audio-out-dummy PASS, linux-vlc: vlc-probe PASS'
 }
 $manifest = @(
     'x86-64 Linux VLC 3.0.20 launcher',

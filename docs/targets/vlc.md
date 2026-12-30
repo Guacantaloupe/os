@@ -2,20 +2,27 @@
 
 ## Status
 
-**Affinity fix verified in OS; headless playback still fails before input
-open.** The official Ubuntu 24.04 `vlc 3.0.20-3build6` package closure is
-pinned, assembled, and passes host `--version`, module-list and headless
-dummy-output playback probes. The materialized runtime was staged into
-`/root/blender-data-gpt.img:/vlc` on 2026-12-29. The first OS QEMU run reached
-`linux-vlc: preflight PASS` but `vlc --version` failed with a libnuma bitmask
-OOM caused by the kernel's `sched_getaffinity` length check. After the kernel
-fix, the second OS run printed VLC 3.0.20 and `vlc --version exit status 0`,
-but `playback opened/demux/decoder` still failed while the dummy audio output
-initialized. A failed input produces that same audio-output marker and still
-exits 0, so playback is not yet verified. The exact VLC error was in
-guest `/tmp` and was lost; probe2 persists and dumps it. There is still **no
-successful OS VLC playback marker, no VLC window, no audio-device test and no
-GPU context in the OS**.
+**Root cause identified: missing x86-64 `rt_sigtimedwait` (glibc `sigwait`);
+fix built, OS retry pending.** The official Ubuntu 24.04
+`vlc 3.0.20-3build6` package closure is pinned, assembled, and passes host
+`--version`, module-list and headless dummy-output playback probes. The
+materialized runtime was staged into `/root/blender-data-gpt.img:/vlc` on
+2026-12-29. The first OS QEMU run reached `linux-vlc: preflight PASS` but
+`vlc --version` failed with a libnuma bitmask OOM caused by the kernel's
+`sched_getaffinity` length check. After that kernel fix, the second OS run
+printed VLC 3.0.20 and `vlc --version exit status 0`; playback still failed.
+The third (probe2) run captured the complete VLC `-vv` log and showed that
+`libvlc_release()` started before the input was read. VLC's main thread uses
+glibc `sigwait()`, which is `rt_sigtimedwait` (x86-64 syscall 128); the OS did
+not implement that syscall. `sigwait()` returned immediately, VLC ignored the
+return, and the playlist/input were stopped before `cache_read` could read.
+The filesystem access module had opened successfully and logged no read/open
+error. A host LD_PRELOAD reproduction that makes `sigwait()` fail matches the
+OS sequence.  The file VFS/lseek/fstat hypotheses were therefore not the cause
+of this symptom.  The `rt_sigtimedwait` kernel fix, new launcher with a
+`sigtimedwait` probe and new ESP are built; the OS retry is pending. There is still **no successful OS
+VLC playback marker, no VLC window, no audio-device test and no GPU context in
+the OS**.
 
 Evidence:
 
@@ -35,6 +42,11 @@ Evidence:
 - [host probe2 launcher log](../evidence/vlc/20261230-vlc-host-probe2-launcher.log)
 - [host probe2 VLC verbose log](../evidence/vlc/20261230-vlc-host-probe2-vlc.log)
 - [host probe2 forced-failure log](../evidence/vlc/20261230-vlc-host-probe2-failure-log.txt)
+- [third OS run serial log with full VLC log](../evidence/vlc/20261230-vlc-os-third-run-serial.log)
+- [sigwait root-cause record](../evidence/vlc/20261230-vlc-sigwait-root-cause.md)
+- [host no-sigwait reproduction](../evidence/vlc/20261230-vlc-host-no-sigwait-repro.log)
+- [glibc sigwait-to-syscall-128 disassembly](../evidence/vlc/20261230-vlc-glibc-sigwait-disasm.txt)
+- [host sigwaitfix launcher log](../evidence/vlc/20261230-vlc-host-sigwaitfix-launcher.log)
 
 ## Package base: no official Linux AppImage
 
@@ -88,9 +100,10 @@ bring-up.
 New files:
 
 - `tests/linux_vlc_launcher.c` - static x86-64 glibc launcher, booted as
-  `linux:smoke`.  Default mode writes a generated 0.25 s 44.1 kHz mono 16-bit
-  PCM WAV to `/data/users/vlc/tmp/vlc-probe.wav`, verifies it from the launcher
-  and a forked child, runs `vlc --version`, then plays it with
+  `linux:smoke`.  Default mode first runs a 100 ms `sigtimedwait` syscall
+  probe, writes a generated 0.25 s 44.1 kHz mono 16-bit PCM WAV to
+  `/data/users/vlc/tmp/vlc-probe.wav`, verifies it from the launcher and a
+  forked child, runs `vlc --version`, then plays it with
   `--intf dummy --aout dummy --vout dummy --no-dbus --play-and-exit`.  It
   persists the `-vv` log to `/data/users/vlc/vlc-probe.log`, requires the
   generic `successfully opened`, `using demux module`, `using audio decoder
@@ -113,7 +126,7 @@ New files:
 Launcher SHA-256 values (from `build/vlc-launcher/`):
 
 ```text
-vlc-launcher.elf          95a805059fa2879581744f75572e163044ef4a9f14d48ca5f064e6f57460dac5
+vlc-launcher.elf          9782869b007b350a6fa6ad1344cdcb42db8672b9bcd7863ec7ee52ab984f4fd3
 vlc-version-launcher.elf  5f97559a6f31b578c4ad78005fd1b2206bea7a4a0fa68938e92d0dc09ebc2ec1
 vlc-modules-launcher.elf  159718f8934fcb8fe371273f6d0eabef6baefda03ae9dd60d9c8226d3512d10f
 libvlc-nonroot.so         3a14695820c9131015b8dc5a221ece33874bb284fb72614939d0eab6fbd96c79
@@ -133,6 +146,7 @@ linux-vlc: module avcodec PASS
 linux-vlc: module wav PASS
 linux-vlc: module dummy PASS
 linux-vlc: vlc-modules PASS
+linux-vlc: sigtimedwait PASS
 linux-vlc: probe-wav PASS bytes=22094 path=/data/users/vlc/tmp/vlc-probe.wav
 VLC version 3.0.20 Vetinari (3.0.20-0-g6f0d0ab126b)
 linux-vlc: vlc --version exit status 0
@@ -309,18 +323,65 @@ differ; 38 Limine paths verify), new launcher SHA-256
 Limine module digest
 `9b9275c9ea9bf7bb9277b76e305e681c417163809143731a53d3dc40fe353207538f449c5f9ff4d19d63f10ff92f8a2557c5cdfa97a655ba1840d1eaac789c39`,
 and `build/run-wsl-qemu-vlc-probe2.sh` with serial log
-`build/qemu-wsl-vlc-probe2.log`.  The retry has not been run.  See the
+`build/qemu-wsl-vlc-probe2.log`.  Probe2 was later run; see the next section.
+See the
 [second-run record](../evidence/vlc/20261230-vlc-os-second-run-playback.md).
+
+## Third OS run and sigwait root cause
+
+Probe2 ran with the complete `-vv` log persisted.  The filesystem access module
+used `filesystem` and opened the WAV successfully; there was no `cannot open
+file` or `read error`.  However, `main libvlc debug: exiting` appeared before
+the playback/read, followed by playlist destruction and
+`incoming request - stopping current input`.  `cache_read` then reported
+0 bytes.  The 0-byte prefill is a shutdown symptom, not a read syscall
+returning 0.
+
+VLC 3.0.20's main thread calls glibc `sigwait()` (x86-64
+`rt_sigtimedwait`, syscall 128) after `libvlc_playlist_play()`, and ignores
+its return value.  The OS had no syscall 128, so `sigwait()` returned ENOSYS
+immediately and VLC began `libvlc_release()` while the input was starting.
+A host LD_PRELOAD reproduction with `sigwait()` forced to fail and the same
+valid WAV reproduces the exact sequence (filesystem access success, early
+main exit, playlist destruction, 0-byte prefill, no demux, dead input):
+[host no-sigwait reproduction](../evidence/vlc/20261230-vlc-host-no-sigwait-repro.log).
+The lseek/SEEK_END/fstat/read/O_NONBLOCK/stat-layout hypotheses are therefore
+not the cause of this symptom.
+
+Fix and new artifacts:
+
+- kernel x86-64 `rt_sigtimedwait` implementation, dispatch and
+  dispatch-without-process-lock entry in `kernel/src/syscall/syscall.c`;
+  syscall constant in `kernel/include/abi/linux_x86_64.h`.  The earlier
+  affinity fix remains.  The signal support record is
+  [Linux signal support](../linux-signals.md).
+- kernel: `build/isolated-x86_64-kernel-sigwaitfix/kernel.elf`, SHA-256
+  `e09e7f845797815ba877defc1dd63b0cda0c78d8ae541b7623271e53243de5c0`,
+  Limine BLAKE2b-512
+  `98b3f6fe2dcb79c0b6cf4662bdcf1f52763e849423290c8bf9d0a0b4b2676a0ae089ff35649a705b1cbbe23cb6d51a0e1376410127e71095f895decbae3bf813`;
+- launcher adds a 100 ms `sigtimedwait` probe: SHA-256
+  `9782869b007b350a6fa6ad1344cdcb42db8672b9bcd7863ec7ee52ab984f4fd3`,
+  Limine digest
+  `8e9677b74f40903d06195c0ca5e934b8a4bd07e9434f33b490d0aa1d42d9bc311328aabca32146c0ed2e7d9d1bff91b3a254ceb340242b748c64706a8650a033`;
+- ESP: `build/wayland-only-vlc-esp-sigwaitfix` (only `kernel.elf`,
+  `linux-smoke.elf` and `limine.conf` differ from probe2; 38 Limine paths
+  verify);
+- retry script: `build/run-wsl-qemu-vlc-sigwaitfix.sh`, with serial log
+  `build/qemu-wsl-vlc-sigwaitfix.log`.
+
+Expected new marker `linux-vlc: sigtimedwait PASS`, then the probe-wav,
+version, probe-wav-child, and `playback opened/demux/decoder/audio-out-dummy
+PASS` markers.  The retry has not been run.  See the
+[sigwait root-cause record](../evidence/vlc/20261230-vlc-sigwait-root-cause.md).
 
 Remaining OS work:
 
-1. Retry the x86-64 Wayland-only profile with the probe2 ESP
-   (`build/wayland-only-vlc-esp-probe2`) and
-   `build/run-wsl-qemu-vlc-probe2.sh`; require the new probe-wav markers and
-   the headless playback markers in the OS serial log.  The affinity run
-   verified VLC version but the old probe still failed before input open; the
-   exact VLC error should now be in `/data/users/vlc/vlc-probe.log` and the
-   serial log tail.
+1. Retry the x86-64 Wayland-only profile with the sigwaitfix ESP
+   (`build/wayland-only-vlc-esp-sigwaitfix`) and
+   `build/run-wsl-qemu-vlc-sigwaitfix.sh`; require the `sigtimedwait PASS`
+   marker, the probe-wav markers and the headless playback markers in the OS
+   serial log.  The probe2 run identified the missing x86-64
+   `rt_sigtimedwait`; the fix is built and the retry is pending.
 2. Wayland GUI: add Ubuntu's `qtwayland5` package (Qt5 Wayland platform plugin;
    its dependency closure is not in the current no-recommends set), set
    `QT_PLUGIN_PATH`, add a GUI launcher mode, and test a real window, input and
@@ -343,6 +404,6 @@ Remaining OS work:
 7. AArch64 is not addressed: only amd64 packages are pinned.
 8. Integrate VLC and its media handlers into the Desktop Session app catalog.
 
-The system-apps VLC row remains "Partial (OS staged; version passes; playback
-probe fails before input open)" until probe2 produces the headless playback
-markers.
+The system-apps VLC row remains "Partial (OS staged; version passes;
+`rt_sigtimedwait` fix built; playback retry pending)" until the sigwaitfix OS
+retry produces the headless playback markers.

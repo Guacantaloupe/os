@@ -1,5 +1,10 @@
 # VLC second OS run: affinity fix passes, playback input does not open
 
+> Follow-up: the probe2 run and host reproduction identified the root cause as
+> the missing `rt_sigtimedwait` syscall (glibc `sigwait`), not a file VFS
+> syscall.  The file/VFS candidates in this earlier record are superseded by
+> [the sigwait root-cause record](20261230-vlc-sigwait-root-cause.md).
+
 ## Run
 
 The second OS run used the affinity-fixed kernel/ESP and the VLC-staged data

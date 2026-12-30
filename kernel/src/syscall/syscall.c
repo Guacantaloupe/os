@@ -12692,6 +12692,118 @@ static void linux_x86_64_signal_info_from_pending(
     }
 }
 
+/* Linux rt_sigtimedwait.  This is the syscall behind glibc sigwait(),
+ * sigwaitinfo() and sigtimedwait().  VLC's main thread uses sigwait() to block
+ * until the playlist exit handler pthread_kill()s SIGTERM at playback end.  If
+ * this syscall is missing, sigwait() returns immediately and VLC releases the
+ * playlist while the input thread is still starting. */
+static int linux_x86_64_rt_sigtimedwait(thread_t *thread, uint64_t user_set,
+                                        uint64_t user_info,
+                                        uint64_t user_timeout,
+                                        uint64_t set_size) {
+    if (!thread || !thread->linux_process ||
+        set_size != LINUX_SIGNAL_SET_BYTES)
+        return -LINUX_EINVAL;
+    if (!user_set || !user_range(thread, user_set, LINUX_SIGNAL_SET_BYTES, 0))
+        return -LINUX_EFAULT;
+    if (user_info &&
+        !user_range(thread, user_info, sizeof(linux_x86_64_siginfo_t), 1))
+        return -LINUX_EFAULT;
+    uint64_t requested = 0;
+    if (copy_from_user(thread, user_set, &requested,
+                       LINUX_SIGNAL_SET_BYTES) != 0)
+        return -LINUX_EFAULT;
+    requested &= ~((1ULL << (LINUX_SIGKILL - 1U)) |
+                   (1ULL << (LINUX_SIGSTOP - 1U)));
+    if (!requested) return -LINUX_EINVAL;
+
+    int has_timeout = 0;
+    uint64_t start = 0;
+    uint64_t duration_ticks = 0;
+    if (user_timeout) {
+        linux_x86_64_timespec_t timeout;
+        if (!user_range(thread, user_timeout, sizeof(timeout), 0) ||
+            copy_from_user(thread, user_timeout, &timeout,
+                           sizeof(timeout)) != 0)
+            return -LINUX_EFAULT;
+        if (timeout.tv_sec < 0 || timeout.tv_nsec < 0 ||
+            timeout.tv_nsec >= 1000000000LL)
+            return -LINUX_EINVAL;
+        has_timeout = 1;
+        start = apic_ticks();
+        if (timeout.tv_sec != 0 || timeout.tv_nsec != 0) {
+            uint64_t seconds = (uint64_t)timeout.tv_sec;
+            uint64_t millis;
+            if (seconds > (UINT64_MAX - 1000U) / 1000U)
+                millis = UINT64_MAX - 1000U;
+            else
+                millis = seconds * 1000U +
+                    ((uint64_t)timeout.tv_nsec + 999999U) / 1000000U;
+            duration_ticks = millis > UINT64_MAX - 9U
+                ? (UINT64_MAX / 10U) : (millis + 9U) / 10U;
+            if (!duration_ticks) duration_ticks = 1;
+        }
+    }
+
+    for (;;) {
+        uint64_t lock_flags =
+            spin_lock_irqsave(&thread->linux_process->lock);
+        uint64_t thread_pending = __atomic_load_n(
+            &thread->linux_pending_signal_mask, __ATOMIC_ACQUIRE);
+        uint64_t process_pending = __atomic_load_n(
+            &thread->linux_process->linux_pending_signal_mask,
+            __ATOMIC_ACQUIRE);
+        uint64_t pending = (thread_pending | process_pending) & requested;
+        if (pending) {
+            uint32_t signal_number = (uint32_t)__builtin_ctzll(pending) + 1U;
+            uint64_t bit = 1ULL << (signal_number - 1U);
+            linux_x86_64_pending_signal_t info;
+            memset(&info, 0, sizeof(info));
+            info.signal_number = signal_number;
+            if (thread_pending & bit) {
+                (void)__atomic_fetch_and(&thread->linux_pending_signal_mask,
+                                         ~bit, __ATOMIC_ACQ_REL);
+                info.sender = __atomic_load_n(
+                    &thread->linux_pending_signal_sender[signal_number],
+                    __ATOMIC_RELAXED);
+                info.code = __atomic_load_n(
+                    &thread->linux_pending_signal_code[signal_number],
+                    __ATOMIC_RELAXED);
+                info.status = __atomic_load_n(
+                    &thread->linux_pending_signal_status[signal_number],
+                    __ATOMIC_RELAXED);
+            } else {
+                (void)__atomic_fetch_and(
+                    &thread->linux_process->linux_pending_signal_mask,
+                    ~bit, __ATOMIC_ACQ_REL);
+                info.sender = __atomic_load_n(
+                    &thread->linux_process->linux_pending_signal_sender[
+                        signal_number], __ATOMIC_RELAXED);
+                info.code = __atomic_load_n(
+                    &thread->linux_process->linux_pending_signal_code[
+                        signal_number], __ATOMIC_RELAXED);
+                info.status = __atomic_load_n(
+                    &thread->linux_process->linux_pending_signal_status[
+                        signal_number], __ATOMIC_RELAXED);
+            }
+            spin_unlock_irqrestore(&thread->linux_process->lock, lock_flags);
+            if (user_info) {
+                linux_x86_64_siginfo_t siginfo;
+                linux_x86_64_signal_info_from_pending(&info, &siginfo);
+                if (copy_to_user(thread, user_info, &siginfo,
+                                 sizeof(siginfo)) != 0)
+                    return -LINUX_EFAULT;
+            }
+            return (int)signal_number;
+        }
+        spin_unlock_irqrestore(&thread->linux_process->lock, lock_flags);
+        if (has_timeout &&
+            apic_ticks() - start >= duration_ticks)
+            return -LINUX_EAGAIN;
+        sched_sleep_ticks(1);
+    }
+}
+
 static void linux_x86_64_signal_context_from_syscall(
     thread_t *thread, const struct thread_x86_64_syscall_frame *saved,
     uint64_t result, linux_x86_64_user_context_t *context) {
@@ -15496,6 +15608,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
     case LINUX_X86_64_SYS_SIGALTSTACK:
         return (uint64_t)(int64_t)linux_x86_64_sigaltstack(
             t, a1, a2);
+    case LINUX_X86_64_SYS_RT_SIGTIMEDWAIT:
+        return (uint64_t)(int64_t)linux_x86_64_rt_sigtimedwait(
+            t, a1, a2, a3, a4);
     case LINUX_X86_64_SYS_RT_SIGPROCMASK:
         return (uint64_t)(int64_t)linux_rt_sigprocmask(
             t, a1, a2, a3, a4);
@@ -22402,6 +22517,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
             num == LINUX_X86_64_SYS_KILL ||
             num == LINUX_X86_64_SYS_TGKILL ||
             num == LINUX_X86_64_SYS_RT_SIGPROCMASK ||
+            num == LINUX_X86_64_SYS_RT_SIGTIMEDWAIT ||
             num == LINUX_X86_64_SYS_EVENTFD2 ||
             /* signalfd4 installs its descriptor under the process lock. */
             num == LINUX_X86_64_SYS_SIGNALFD4 ||
