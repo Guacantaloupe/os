@@ -182,6 +182,12 @@ void x86_compat_int80_dispatch(x86_compat_syscall_frame_t *frame) {
         return;
     }
 
+    /* This compatibility ABI intentionally exposes only the small set of
+     * int-0x80 helpers above.  Signal-number syscalls (kill/tgkill,
+     * rt_sigaction, rt_sigprocmask, rt_sigreturn and the real-time signal
+     * operations) are not part of the 32-bit interface and fall through to
+     * ENOSYS.  Do not add 32-bit signal frames here; the existing 64-bit
+     * Wine/WoW64 handler path is the only signal path for CS=0x23 callers. */
     switch ((uint32_t)frame->rax) {
     case COMPAT_SYS_GETPID:
         /* The current OS has no Linux PID namespace; expose the scheduler

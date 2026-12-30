@@ -70,16 +70,19 @@
   `vlc --version exit status 0`; the probe2 run identified the missing x86-64
   `rt_sigtimedwait`.  The sigwaitfix run passed `sigtimedwait PASS` and VLC
   reached filesystem open, wav/araw decode, EOF and audio output, then hung
-  at `waiting decoder fifos to empty`; QMP showed three VLC playback threads
-  blocked in untimed futex waits.  The VLC QEMU was released for the futex
-  diagnostic.  The `--no-audio` diagnostic passed, narrowing the normal hang
-  to the audio decoder/ES/output path; the default acceptance ESP/launcher
-  remain unchanged.  The normal futex-word capture is the next step;
-  audio-path parameter variants (avcodec, no-stretch, aout-file,
-  resampler-ugly, clock-sync0) are prepared as independent diagnostic ESPs.
-  The VLC window, audio and GPU context remain pending.  See
-  [VLC evidence](evidence/vlc/20261229-vlc-os-staging.txt) and
-  [VLC target](targets/vlc.md).
+  at `waiting decoder fifos to empty`.  The later futex-word mapping corrected
+  the initial "untimed futex/lock" interpretation: `tid60` is in
+  `pthread_join` waiting for the decoder; the join word `0x3e` is tid62's TID,
+  and `tid62` is idle on the empty decoder `p_fifo`.  The root cause is that
+  glibc `pthread_cancel` uses SIGCANCEL=32, which the OS signal layer rejected.
+  The `--no-audio` diagnostic passed because it has no decoder thread to
+  cancel/join.  The x86-64 real-time-signal kernel, VLC ESP and probe ESP are
+  built with the existing affinity and `rt_sigtimedwait` fixes; host validation
+  passes and the guest rerun is pending.  The VLC window, audio and GPU context
+  remain pending.  See
+  [VLC evidence](evidence/vlc/20261229-vlc-os-staging.txt),
+  [pthread-cancel/SIGCANCEL fix](evidence/vlc/20261230-vlc-pthread-cancel-rt-signal-fix.md)
+  and [VLC target](targets/vlc.md).
 - **Windows Blender OS bring-up preconditions.** An 8 GiB OS_DATA volume with
   official Windows Blender 5.2.6, Wine 11.0 `wayland-gui`, the GL overlay and
   OS-source glibc Mesa was staged; host WGL core-4.3 and
@@ -124,16 +127,18 @@
   (Mesa llvmpipe 4.5) for both x86-64 and i386; the original package fails at
   pixel-format selection. No OS Wine OpenGL run or Windows Blender run exists.
   See [Wine graphics target](targets/wine-graphics.md).
-- **VLC host bring-up passes; OS staging/version pass, playback blocked by
-  untimed futex waits.** Ubuntu 24.04 `vlc 3.0.20-3build6` and 195 pinned
-  `.deb` packages were assembled into a glibc-2.39 host runtime; host
-  `--version`, module-list and headless WAV dummy-output probes pass.  The
-  runtime is staged at `/data/vlc`; the sigwaitfix run verified the
-  `rt_sigtimedwait` syscall but its normal playback then hung in untimed
-  futex waits.  The `--no-audio` diagnostic passed, so the normal hang is in
-  the audio decoder/ES/output path.  No playback, window, audio or GPU
-  success exists yet.  The normal futex-word capture is the next step;
-  UID/preload, Qt Wayland, audio and GPU remain open.  See
+- **VLC host bring-up passes; OS staging/version pass, playback pending the
+  SIGCANCEL/real-time-signal guest rerun.** Ubuntu 24.04
+  `vlc 3.0.20-3build6` and 195 pinned `.deb` packages were assembled into a
+  glibc-2.39 host runtime; host `--version`, module-list and headless WAV
+  dummy-output probes pass.  The runtime is staged at `/data/vlc`; the
+  sigwaitfix run verified `rt_sigtimedwait` but its normal playback hung at
+  `waiting decoder fifos to empty`.  The corrected diagnosis is `tid60` in
+  `pthread_join` waiting for the decoder thread because glibc SIGCANCEL=32
+  was rejected; `--no-audio` passes because it has no decoder thread.  The
+  x86-64 RT-signal kernel and VLC/probe ESPs are built; host validation passes
+  and the guest rerun is pending.  No playback, window, audio or GPU success
+  exists yet.  UID/preload, Qt Wayland, audio and GPU remain open.  See
   [VLC target](targets/vlc.md).
 - **Chrome/VS Code/OBS readiness audit and pins.** Official package versions,
   sizes, SHA-256 values and minimum glibc requirements were pinned and checked
@@ -156,7 +161,7 @@
 - W3 Wine 11.0 console 第一次 OS 内尝试：已将 Wine 11.0 console tree、x86_64 console probe、prefix、glibc runtime 与 `libgcc_s.so.1` staging 到 768 MiB ext4 `/data` 盘，并以静态 Linux launcher 通过 fork/exec 启动 `wineboot --init` 和 console probe。第一次尝试在 `wine: cannot get path to ntdll.so` 失败（当时缺 readlink/procfs）；readlink/readlinkat 和 `/proc` 代码进入工作树后第二次尝试仍未到 Wine server：ELF 栈位于 `0x7ff80000-0x80000000` 与 Wine shared user data `0x7ffe0000`/preloader reservation `0x7f000000-0x7fff0000` 冲突，mmap 不接受 `MAP_FIXED_NOREPLACE`，且 16 MiB/1.6 GiB 的 PROT_NONE/MAP_NORESERVE reservation 因 page-table 限额失败（`errno=12`），console PE 未启动，**W3 仍未通过**。详见 [w3-wine-console.md](targets/w3-wine-console.md)。`wine-wow64` 已确认 Linux Wine 11.0 的 server 目录无法通过环境变量、配置或 wineserver 选项重定向，因此仍需要 POSIX `/tmp`（或重新编译 Wine）；下一步先等 `compat32-kernel` 完成高栈/MAP_FIXED_NOREPLACE/lazy reservation 内核修复再重跑 W3。
 - G3 glibc runtime closure：固定 glibc 2.39 包的 `libdl.so.2`、`libpthread.so.0`、`librt.so.1`、Wine `dnsapi.so` 依赖的 `libresolv.so.2` 以及从固定 `libgcc-s1` 14.2.0-4ubuntu2~24.04.1 取得的 `libgcc_s.so.1` 已作为独立 boot module 与 mlibc 共存；动态探针验证了 `dlopen` libm、`dlsym sin`、各 staged DSO 的 `dlopen`/`dlclose` 以及 pthread create/join 和每线程 TLS。`linux-glibc-runtime` G3 gate 在提交 `07fd6c0f` 上连续两次通过（dirty: True，共享工作树有其它未提交改动）；证据见 [linux-glibc-runtime 摘要](evidence/linux-glibc-runtime/20261225-030542.md)。限制：`module_vfs` 仍为平坦命名空间，无子目录/符号链接/`$ORIGIN`/`ld.so.cache`；Wine 的 X11/XCB/fontconfig/freetype DSO 闭包尚未 staging；Wine/WoW64/SteamSetup 仍未在 OS 内运行。
 - G3 `posix_spawn`/`vfork`/`clone3` 进程切片：已实现 `SYS_fork`、`SYS_vfork` 和 `SYS_clone3`，glibc `posix_spawn` 经 `clone3`、glibc `vfork` 经 `SYS_vfork` 均能 exec 静态 Linux fixture 并回收等待结果；vfork 共享父 PML4 并以 64 项有界表释放引用，clone(2) 的 `CLONE_VM|CLONE_VFORK` 也进入 vfork 路径。`linux-glibc-spawn` G3 gate 在提交 `6ae19cf3` 上连续两次通过（dirty: True，共享工作树包含其它智能体未提交改动）；证据见 [linux-glibc-spawn 摘要](evidence/linux-glibc-spawn/20261225-004241.md)。限制：只验证成功的 posix_spawn/vfork exec+wait；posix_spawn 文件动作/属性与 exec 失败返回、waitid（仍返回 `ECHILD`）、进程组、停止/继续、`CLONE_PIDFD`/CGROUP/namespace 和 32 位 Linux fork 尚未实现；共享 PML4 表固定 64 项，huge-page/display-mapped 进程仍不能 fork。
-- G3 x86-64 用户信号帧：新增 `rt_sigaction`、每线程 pending/mask/altstack、`rt_sigreturn` 与 `rt_sigframe`/ucontext、完整 GPR/segment/FPU 上下文恢复、标准信号 1–31 的排队和投递、SIGSEGV/SIGILL/SIGFPE/SIGBUS/SIGTRAP/SIGUSR1/SIGUSR2/SIGCHLD/SIGINT 用户处理、默认终止、SIGCHLD 子进程退出投递、跨线程 `tgkill` 和受限的跨进程 kill。`linux-glibc-signal` G3 gate 在提交 `6ae19cf3` 上连续两次通过（dirty: True，原因同上）；证据见 [linux-glibc-signal 摘要](evidence/linux-glibc-signal/20261225-004241.md)。Wayland signalfd smoke 已按 Linux 语义修正：保持 SIGUSR1 阻塞并验证 signalfd，而不是期待解除阻塞后信号仍 pending。限制：`SA_RESTART` 只存储未实现中断/重启，通用 EINTR、用户态自旋线程异步中断、32–64 号信号排队/投递、SIGSTOP/SIGCONT、rt_sigpending/pause/sigsuspend/sigtimedwait、远端 signalfd EPOLLET generation、compat32 信号帧和完整 UID/进程组权限模型仍未实现；Wine/WoW64/SteamSetup 仍未在 OS 内运行。
+- G3 x86-64 用户信号帧：新增 `rt_sigaction`、每线程 pending/mask/altstack、`rt_sigreturn` 与 `rt_sigframe`/ucontext、完整 GPR/segment/FPU 上下文恢复、标准信号 1–31 的排队和投递、SIGSEGV/SIGILL/SIGFPE/SIGBUS/SIGTRAP/SIGUSR1/SIGUSR2/SIGCHLD/SIGINT 用户处理、默认终止、SIGCHLD 子进程退出投递、跨线程 `tgkill` 和受限的跨进程 kill。2026-12-30 补齐 x86-64 实时信号 32–64（含 SIGCANCEL=32、SIGSETXID=33）的入队、按序投递、完整 64 位 `rt_sigreturn` 掩码与 RT signalfd；`pthread_cancel`/`pthread_timedjoin_np` 探针的主机验证通过，guest 复跑待 QEMU 释放。`linux-glibc-signal` G3 gate 在提交 `6ae19cf3` 上连续两次通过（dirty: True，原因同上）；证据见 [linux-glibc-signal 摘要](evidence/linux-glibc-signal/20261225-004241.md) 及 [pthread-cancel/SIGCANCEL 记录](evidence/vlc/20261230-vlc-pthread-cancel-rt-signal-fix.md)。Wayland signalfd smoke 已按 Linux 语义修正：保持 SIGUSR1 阻塞并验证 signalfd，而不是期待解除阻塞后信号仍 pending。限制：`SA_RESTART` 只存储未实现中断/重启，通用 EINTR、用户态自旋线程异步中断、实时信号多实例排队（目前每信号一个 pending 位）、SIGSTOP/SIGCONT、rt_sigpending/pause/sigsuspend、AArch64 `rt_sigtimedwait`、远端 signalfd EPOLLET generation、compat32 信号帧和完整 UID/进程组权限模型仍未实现；AArch64 仅保留标准信号安全拒绝；Wine/WoW64/SteamSetup 仍未在 OS 内运行。
 - G3 fork/exec/exit/wait 进程切片：动态 glibc 2.39 PIE 探针现在在 OS Linux ABI 中完成独立地址空间 `fork`、子进程 `_exit(42)` 与 `wait4` 状态回收、子进程 `execve` 静态 Linux fixture（验证 argv/envp）、`getppid`；同时原有 mlibc pthread/TLS 和 Wayland acceptance 继续通过。实现包含 fork 风格 `clone` 的进程表/退出状态与 wait4 阻塞回收、进程锁外执行、用户地址空间深拷贝（`vmm_clone_user_addrspace`）与 fork 子线程组初始化。`linux-glibc-fork` G3 gate 在提交 `92ab9610` 上连续两次通过（dirty: True，因共享工作树中仍有其它智能体未提交改动）；证据见 [linux-glibc-fork 摘要](evidence/linux-glibc-fork/20261224-233815.md)。限制：仅首个进程切片；`vfork`/`posix_spawn`/`clone3` 未实现，子进程退出尚未投递 `SIGCHLD`，`waitid` 仍返回 `ECHILD`，无 pidfd/进程组等待/停止继续状态/core dump，32 位 Linux personality fork 和 huge-page 地址空间仍拒绝；**Wine/WoW64/SteamSetup 仍未支持**。
 - Wine 11.0 console-only 主机侧构建：在隔离的 Ubuntu Base 24.04.5 WSL2 构建器中用 clang/lld 20.1.2 构建成功；clang 18.1.3 曾在 `dlls/msvcirt` 崩溃，切换 clang 20 后通过。生成 `build/wine-wow64/wine-11.0-wow64-console-only.tar.gz`（132,282,425 字节，SHA-256 `eba55a6d22f40737d768430c3d869168ef7039f28750fd12cd7111df0b1d860f`）；包内含 `bin/wine`（SHA-256 `713fa997b85cc0a1c6ad0e7d3ce703d962a12d3823776d6034a107e92fbf87ec`，build ID `21d5eee007c3b386368c01bf28c0334cad97e326`）、`bin/wineserver`、`x86_64-unix`、`x86_64-windows`、`i386-windows`，且不含 `i386-unix`。WSL2 smoke 记录 `wine-11.0`、`wineboot_rc=0`、x86_64 与 i386 console 均输出 `wine wow64 console test PASS` 并退出 0；见 [Wine 11.0 console-only 构建证据](evidence/wine-console-build/20261224-233200.md)。但这只是 **Linux 主机侧构建验证，不是在 OS Linux ABI 中运行 Wine**；`W3/W5` 与 SteamSetup 仍被进程/信号/procfs/X11 等阻塞。构建器已在复制产物后注销以回收磁盘，xwayland-gui profile 未构建。
 - G3 动态 glibc 运行时：固定的 `glibc 2.39-0ubuntu8.14` 动态 PIE 探针已在 OS 的 x86-64 QEMU Linux ABI 中通过 `/lib64/ld-linux-x86-64.so.2` 启动。内核解析 `PT_INTERP`，把解释器映射在 `0x60000000` 并传入 `AT_BASE=0x60000000`；glibc `ld.so` 再映射 `libc.so.6`、`libm.so.6`，探针进入 `main`，执行 `malloc`/`snprintf`/`sin(0.5)` 并通过 `dl_iterate_phdr` 输出已加载对象。serial marker 为 `glibc x86-64 dynamic Linux runtime probe: main PASS`、`glibc dynamic probe: AT_BASE=0x60000000 sin=0.479426`、`glibc dynamic probe loaded: base=0x40000000 <main>`、`/lib/libm.so.6`、`/lib/libc.so.6`、`/lib64/ld-linux-x86-64.so.2`。`module_vfs_mount()` 现在把同一不可变 boot-module VFS 同时挂到 `/lib` 和 `/lib64`，glibc 的 `libc.so.6`/`ld-linux-x86-64.so.2` 与 mlibc 的 `libc.so`/`ld.so` 通过不同模块名共存；构建脚本新增 `-Dynamic`（PIE、`-static-libgcc`，校验 `PT_INTERP`/`ET_DYN`/`DT_NEEDED` 并生成 runtime 清单），`run-wayland-qemu.ps1` 新增 `-GlibcRuntimeDirectory` staging。完整 Wayland acceptance 仍在同一启动中通过。`linux-glibc-dynamic` G3 gate 在提交 `8e521ba2` 上连续两次通过（dirty: True，因工作树同时存在其它智能体未提交改动）；证据见 [linux-glibc-dynamic 摘要](evidence/linux-glibc-dynamic/20261224-225953.md)。限制：当前只覆盖单线程动态启动；仍没有线程、信号/用户信号帧、futex/robust lists、epoll/eventfd/timerfd、sockets、`dlopen`、NSS/locale/gconv 数据、完整 `/lib/x86_64-linux-gnu` 只读运行时文件系统、Wine/`wineserver`/WoW64；**SteamSetup 仍不能安装或启动**。此外，动态探针在 detached clean worktree（基于 `7e449f40`，仅 `module_vfs.c` 改动）中两次运行通过，作为 `/lib64` 改动的干净归因；当前工作树 gate 运行包含其它智能体未提交改动。

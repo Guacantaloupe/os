@@ -112,8 +112,13 @@ The thread table showed the VLC main thread (`linux-fork`, group 54, tid 54)
 in the rt_sigtimedwait polling sleep with a short wake_deadline, while three
 VLC playback threads (group 54, tids 55/60/62) were blocked in untimed futex
 waits (`linux_futex_waiting=1`, `wake_deadline=0`) at distinct futex
-addresses.  That is the basis for classifying the hang as a playback-thread
-lock/futex wait rather than the new sigwait syscall or file VFS.
+addresses.  That snapshot ruled out the new sigwait syscall and file VFS.  A
+later mapping, however, corrected the "playback-thread lock/futex wait"
+interpretation: tid60's wait was a `pthread_join` join word in tid62's
+pthread descriptor (the word 0x3e was tid62's TID), and tid62 was idle on the
+decoder p_fifo condition variable because SIGCANCEL=32 was not deliverable.
+The lock/futex wording in this procedure is therefore historical; see the
+[pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md).
 
 For the full next-run sequence (ordinary retest, `--no-audio` diagnostic,
 capture and release), see the

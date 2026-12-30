@@ -1,11 +1,14 @@
 # VLC third OS run: root cause is a missing rt_sigtimedwait, not file VFS
 
 > Follow-up: the sigwaitfix OS run passed `sigtimedwait PASS` and reached
-> WAV/araw decode, EOF and audio output, then hung in three untimed VLC
-> playback-thread futex waits.  See the
-> [sigwaitfix hang record](20261230-vlc-os-sigwaitfix-hang.md) for the QMP
-> thread-table evidence.  The missing-syscall fix is verified; the remaining
-> blocker is the playback futex/thread wait.
+> WAV/araw decode, EOF and audio output, then hung.  The later futex mapping
+> corrected the initial "three untimed futex waits" reading: `tid60` was in
+> `pthread_join` waiting for the decoder thread, whose SIGCANCEL=32 could not
+> be delivered; `tid62` was idle on the empty decoder `p_fifo`.  See the
+> [sigwaitfix hang record](20261230-vlc-os-sigwaitfix-hang.md) and the
+> [pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md).
+> The missing-syscall fix is verified; the remaining blocker was the
+> real-time-signal/pthread-cancel path.
 
 ## Third OS run (probe2)
 

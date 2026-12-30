@@ -1,5 +1,15 @@
 # VLC next-round hang diagnostics (runbook)
 
+> **2026-12-30 update:** The hang is diagnosed as `pthread_join` waiting for
+> the decoder thread because glibc SIGCANCEL=32 was not deliverable.  Do not
+> rerun the old A/B futex-diagnostic sequence below on the old kernel.  The
+> next commands are the prepared `build/run-wsl-qemu-rt-signal-probe.sh`
+> (guest signal/cancellation probe) and
+> `build/run-wsl-qemu-vlc-rtsignal.sh` (VLC acceptance) from the
+> [pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md).
+> The old text remains as the historical procedure that led to the corrected
+> mapping.
+
 Preconditions:
 
 - Krita B has released the QEMU and `/root/blender-data-gpt.img`.

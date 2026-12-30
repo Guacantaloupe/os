@@ -1,5 +1,13 @@
 # VLC playback futex waits: offline analysis
 
+> **2026-12-30 correction:** Later futex-word mapping identified tid60's
+> `0x110495990` wait as a `pthread_join` join word in tid62's pthread
+> descriptor (later capture word 62 = tid62 TID), not a lock.  tid62 was idle
+> on the empty decoder `p_fifo` condition variable; the blocker was the OS
+> rejecting glibc SIGCANCEL=32.  The lock/futex interpretations below are
+> superseded by the
+> [pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md).
+
 This analysis uses the saved sigwaitfix QMP thread table, the live VLC log,
 VLC 3.0.20 source, and the kernel futex implementation.  No QEMU was started
 and the data image was not mounted or modified.  Krita B was using the QEMU

@@ -103,6 +103,11 @@
 #define LINUX_SIGNAL_SET_BYTES sizeof(uint64_t)
 #define LINUX_SIGNAL_MAX 64U
 #define LINUX_SIGNAL_STANDARD_MAX 31U
+/* glibc reserves the first two real-time signals for thread cancellation and
+ * setxid internal handshakes.  The kernel must deliver them like any other
+ * signal once the x86-64 signal-frame path is available. */
+#define LINUX_SIGCANCEL 32U
+#define LINUX_SIGSETXID 33U
 #define LINUX_SIGKILL 9U
 #define LINUX_SIGSTOP 19U
 #define LINUX_SIGINT 2U
@@ -896,8 +901,12 @@ static int linux_signalfd4(thread_t *thread, uint64_t fd_argument,
     if (copy_from_user(thread, user_mask, &signal_mask,
                        LINUX_SIGNAL_SET_BYTES) != 0)
         return -LINUX_EFAULT;
+#if !defined(__x86_64__)
+    /* AArch64 has no rt_sigaction/sigreturn handler-frame path; keep its
+     * signalfd ABI limited to the standard-signal subset. */
     uint64_t realtime_mask = UINT64_MAX << LINUX_SIGNAL_STANDARD_MAX;
     if (signal_mask & realtime_mask) return -LINUX_EOPNOTSUPP;
+#endif
     signal_mask &= ~((1ULL << (LINUX_SIGKILL - 1U)) |
                      (1ULL << (LINUX_SIGSTOP - 1U)));
 
@@ -982,6 +991,10 @@ static int linux_signal_queue(thread_t *thread, int64_t pid,
     if (pid != 0 && (uint64_t)pid != tgid) return -LINUX_EPERM;
     if (signal_number > LINUX_SIGNAL_MAX) return -LINUX_EINVAL;
     if (!signal_number) return 0;
+    /* AArch64 has no rt_sigaction/rt_sigreturn handler-frame path yet, so
+     * real-time signals remain a safe EOPNOTSUPP rather than an unhandled
+     * delivery.  The x86-64 path implements the real-time 32-64 range and
+     * the existing non-job-control standard signals. */
     if (signal_number > LINUX_SIGNAL_STANDARD_MAX)
         return -LINUX_EOPNOTSUPP;
 
@@ -1102,8 +1115,8 @@ static int64_t linux_signalfd_read(thread_t *thread,
         return -LINUX_EFAULT;
 
     uint64_t record_limit = length / sizeof(linux_signalfd_siginfo_t);
-    if (record_limit > LINUX_SIGNAL_STANDARD_MAX)
-        record_limit = LINUX_SIGNAL_STANDARD_MAX;
+    if (record_limit > LINUX_SIGNAL_MAX)
+        record_limit = LINUX_SIGNAL_MAX;
     thread_linux_process_t *process = thread->linux_process;
     uint64_t lock_flags = spin_lock_irqsave(&process->lock);
     uint64_t descriptor_mask = signalfd->signal_mask;
@@ -1147,7 +1160,25 @@ static int64_t linux_signalfd_read(thread_t *thread,
             }
             if (!consumed) continue;
             info.signo = signal_number;
+#if defined(__x86_64__)
+            if (consumed_thread_signal) {
+                info.code = __atomic_load_n(
+                    &thread->linux_pending_signal_code[signal_number],
+                    __ATOMIC_RELAXED);
+                info.status = __atomic_load_n(
+                    &thread->linux_pending_signal_status[signal_number],
+                    __ATOMIC_RELAXED);
+            } else {
+                info.code = __atomic_load_n(
+                    &process->linux_pending_signal_code[signal_number],
+                    __ATOMIC_RELAXED);
+                info.status = __atomic_load_n(
+                    &process->linux_pending_signal_status[signal_number],
+                    __ATOMIC_RELAXED);
+            }
+#else
             info.code = 0; /* SI_USER */
+#endif
             uint64_t destination = user_buffer + completed;
             if (copy_to_user(thread, destination, &info, sizeof(info)) != 0) {
                 if (consumed_thread_signal) {
@@ -11893,7 +11924,7 @@ static void linux_x86_64_mark_signal_exit(thread_t *thread,
     (LINUX_X86_64_SIG_BIT(LINUX_SIGKILL) | LINUX_X86_64_SIG_BIT(LINUX_SIGSTOP))
 
 static int linux_x86_64_signal_supported(uint32_t signal_number) {
-    if (signal_number > LINUX_SIGNAL_STANDARD_MAX) return 0;
+    if (signal_number > LINUX_SIGNAL_MAX) return 0;
     if (signal_number == LINUX_SIGSTOP || signal_number == 20U ||
         signal_number == 21U || signal_number == 22U)
         return 0;
@@ -12092,8 +12123,6 @@ static int linux_x86_64_signal_check_sender(thread_t *caller, uint64_t tgid) {
 static int linux_x86_64_signal_validate_number(uint32_t signal_number) {
     if (signal_number > LINUX_SIGNAL_MAX) return -LINUX_EINVAL;
     if (!signal_number) return 0;
-    if (signal_number > LINUX_SIGNAL_STANDARD_MAX)
-        return -LINUX_EOPNOTSUPP;
     if (!linux_x86_64_signal_supported(signal_number))
         return -LINUX_EOPNOTSUPP;
     return 0;
@@ -12286,8 +12315,11 @@ static int linux_x86_64_signal_dequeue(thread_t *thread,
     uint64_t eligible = pending & ~thread->linux_signal_mask;
     uint64_t kill_bit = LINUX_X86_64_SIG_BIT(LINUX_SIGKILL);
     if (pending & kill_bit) eligible |= kill_bit;
+    /* Linux orders pending signals by number: standard signals 1-31 first,
+     * then real-time signals 32-64 in ascending order.  The 64-bit pending
+     * masks and per-signal metadata arrays cover the whole range. */
     for (uint32_t signal_number = 1;
-         signal_number <= LINUX_SIGNAL_STANDARD_MAX; ++signal_number) {
+         signal_number <= LINUX_SIGNAL_MAX; ++signal_number) {
         uint64_t bit = LINUX_X86_64_SIG_BIT(signal_number);
         if (!(eligible & bit)) continue;
         uint64_t thread_pending = __atomic_load_n(
@@ -12628,7 +12660,8 @@ static int linux_x86_64_signal_rt_sigreturn_restore(
             return -1;
     }
 
-    uint64_t new_mask = frame.context.sigmask & ((1ULL << 31) - 1ULL);
+    /* Restore the full 64-signal mask, including real-time signals 32-64. */
+    uint64_t new_mask = frame.context.sigmask;
     new_mask &= ~LINUX_X86_64_SIG_UNBLOCKABLE;
     if (linux_x86_64_restore_altstack(
             thread, &frame.context.stack, sc->rsp) != 0)

@@ -1,4 +1,12 @@
-# VLC sigwaitfix OS run: sigwait works; playback hangs in untimed futex waits
+# VLC sigwaitfix OS run: sigwait works; playback hangs
+
+> **2026-12-30 correction:** The QMP thread/futex addresses were later mapped
+> exactly.  `tid60` was in `pthread_join` waiting for `tid62`; its futex word
+> `0x3e` was tid62's TID in the target pthread descriptor, not a lock owner.
+> `tid62` was idle on the decoder's empty `p_fifo` condition variable.  The
+> root cause is that glibc `pthread_cancel` uses SIGCANCEL=32, which the OS
+> signal layer rejected.  The lock/futex interpretation below is superseded by
+> the [pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md).
 
 ## Run outcome
 
@@ -86,11 +94,13 @@ tid 62 (linux-clone): BLOCKED, futex_waiting=1, wake_deadline=0,
 
 This is not the missing-syscall failure of probe2 and not a file-VFS failure:
 the file opened, WAV/araw decoded, EOF was reached, and audio output was
-initialized.  The remaining blocker is a VLC playback-thread lock/futex wait
-(most likely a lost futex/mutex wake or a lock cycle involving the input,
-playlist, and decoder threads).  The new sigwait code is not holding the
-process lock while sleeping and is not the thread holding any of the three
-VLC futexes.
+initialized.  The later address mapping identified the remaining wait as
+tid60 in `pthread_join` for tid62; the join futex word is the target TID, and
+tid62 is idle on the empty decoder `p_fifo` because glibc `SIGCANCEL`=32 was
+rejected by the OS signal layer.  This is neither a mutex lock cycle nor a
+lost wake on a mutex.  The new sigwait code is not holding the process lock
+while sleeping and is not the thread holding any of the VLC futexes.  See the
+[pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md).
 
 ## Disposition
 
@@ -99,15 +109,19 @@ new QEMU was started.  The data image was not mounted or written after the
 Krita staging notice; the live VLC log was read with a read-only loop earlier,
 before that notice.
 
-Next step is the futex/thread diagnostic (the same area as the Krita A1 run),
-not another VLC run.  Once a futex fix is available:
+Next step is the corrected real-time-signal/pthread-cancel path, not a futex
+lock fix.  The x86-64 RT-signal kernel and VLC/probe ESPs are built (see the
+[pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md)).
+Once the QEMU slot is free:
 
-1. rebuild the kernel with that fix while keeping the affinity and
-   `rt_sigtimedwait` changes;
-2. update the VLC ESP kernel (the launcher needs no further change for the
-   hang);
-3. rerun the same VLC script and require the playback markers.
+1. run the signal/cancellation probe with
+   `build/run-wsl-qemu-rt-signal-probe.sh` and require the final PASS;
+2. run VLC acceptance with `build/run-wsl-qemu-vlc-rtsignal.sh` and require
+   the playback markers;
+3. keep `--no-audio` as the regression control.
 
-No fix for the playback futex deadlock is claimed in this record.  The QMP
-thread-table procedure and scripts are documented in
+This record itself claims no lock/futex fix; the corrected root cause and
+real-time-signal fix are in the
+[pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md).
+The QMP thread-table procedure and scripts are documented in
 [QMP thread inspection](qmp-thread-inspection.md).

@@ -3,7 +3,9 @@
 ## Status
 
 **sigwaitfix verified in OS; the no-audio control passes; the normal audio
-decoder path still hangs in untimed futex waits.** The official Ubuntu 24.04
+decoder path still hangs. The hang is now diagnosed as `pthread_join` waiting
+for the decoder thread because glibc's SIGCANCEL=32 was not deliverable; the
+x86-64 real-time-signal fix is built and the guest rerun is pending.** The official Ubuntu 24.04
 `vlc 3.0.20-3build6` package closure is pinned, assembled, and passes host
 `--version`, module-list and headless dummy-output playback probes. The
 materialized runtime was staged into `/root/blender-data-gpt.img:/vlc` on
@@ -15,24 +17,27 @@ was released before input read. The sigwaitfix kernel implements that syscall.
 The sigwaitfix OS run now passes `sigtimedwait PASS`, probe-wav, version and
 probe-wav-child.  Playback opens the WAV with filesystem access, runs wav/araw,
 reaches EOF and initializes audio output, then stops at
-`main input debug: waiting decoder fifos to empty`.  QMP shows the VLC main
-thread in the rt_sigtimedwait polling sleep, but three VLC playback threads
-blocked in untimed futex waits (`linux_futex_waiting=1`, no
-`wake_deadline`).  The playlist exit handler has not run, so no
-`pthread_kill(main, SIGTERM)` has been sent.  The remaining blocker is a
-playback-thread futex/lock wait, not file VFS and not the new syscall.  The
-VLC QEMU was released after saving the evidence; the next step is the futex
-diagnostic.  The `--no-audio` diagnostic run passed (`vlc-noaudio PASS`,
+`main input debug: waiting decoder fifos to empty`.  QMP showed the VLC main
+thread in the rt_sigtimedwait polling sleep.  The later futex mapping (below)
+identified `tid60` in `pthread_join` waiting for the decoder thread, not a
+lock cycle; the join futex word 62 is tid62's TID in its pthread descriptor.
+The playlist exit handler has not run, so no `pthread_kill(main, SIGTERM)` has
+been sent.  The VLC QEMU was released after saving the evidence.  The `--no-audio` diagnostic run passed (`vlc-noaudio PASS`,
 `headless WAV playback exit status 0`, opened/demux/eof/playlist-end PASS,
 decoder-present no, audio-out-dummy-present yes), so input/ES/exit and dummy
 audio-output initialization are not the blocker.  The normal run's extra
 thread is the audio decoder thread; the araw/scaletempo/adummy/file modules
 have no blocking primitives of their own, and the audio-output core has only
-mutexes (no thread, condvar wait or timer).  The immediate next step is the
-normal run with the read-only QMP futex-word/queue capture; parameter
-variants (avcodec, no-stretch, aout-file, resampler-ugly, clock-sync0) are
-prepared as separate diagnostic ESPs with the same kernel.  No new kernel is
-required.  The default acceptance ESP/launcher remain unchanged.  There is still **no successful OS VLC playback marker, no VLC
+mutexes (no thread, condvar wait or timer).  The corrected diagnosis and the
+kernel fix are in the
+[pthread-cancel/SIGCANCEL fix record](../evidence/vlc/20261230-vlc-pthread-cancel-rt-signal-fix.md):
+`tid60` is in `pthread_join` for `tid62`, whose futex word 62 is the target
+TID, not a lock owner; `tid62` is idle on the empty `p_fifo` condition
+variable.  The new RT-signal kernel and two ESPs are prepared:
+`build/run-wsl-qemu-vlc-rtsignal.sh` for playback and
+`build/run-wsl-qemu-rt-signal-probe.sh` for the signal/cancellation probe.
+The guest reruns are pending while the Windows +wgl QEMU owns the
+accelerator.  There is still **no successful OS VLC playback marker, no VLC
 window, no audio-device test and no GPU context in the OS**.
 
 Evidence:
@@ -62,6 +67,12 @@ Evidence:
 - [sigwaitfix live VLC log](../evidence/vlc/20261230-vlc-os-sigwaitfix-live-vlc.log)
 - [sigwaitfix QMP thread table](../evidence/vlc/20261230-vlc-os-sigwaitfix-hang-threads.txt)
 - [QMP thread-inspection procedure](../evidence/vlc/qmp-thread-inspection.md)
+- [pthread-cancel/SIGCANCEL root-cause and RT-signal fix](../evidence/vlc/20261230-vlc-pthread-cancel-rt-signal-fix.md)
+- [RT-signal host probe log](../evidence/linux-glibc-signal/20261230-rt-signal-host-probe.log)
+- [RT-signal VLC ESP manifest](../../build/wayland-only-vlc-esp-rtsignal.manifest.txt)
+- [RT-signal VLC run script](../../build/run-wsl-qemu-vlc-rtsignal.sh)
+- [RT-signal probe ESP manifest](../../build/wayland-only-rt-signal-esp.manifest.txt)
+- [RT-signal probe run script](../../build/run-wsl-qemu-rt-signal-probe.sh)
 - [offline playback futex analysis](../evidence/vlc/20261230-vlc-playback-futex-analysis.md)
 - [host no-audio diagnostic log](../evidence/vlc/20261230-vlc-host-noaudio.log)
 - [host no-audio launcher validation log](../evidence/vlc/20261230-vlc-host-noaudio-launcher.log)
@@ -428,13 +439,19 @@ linux-clone tid 62  BLOCKED  futex_waiting=1  wake_deadline=0  futex 0x12cc1b0c4
 ```
 
 The main thread is in the rt_sigtimedwait polling sleep (short wake deadline),
-not in a futex wait.  The three playback threads are blocked in untimed futex
-waits; no VLC thread is in the input thread's 100 ms timed `ControlPop` wait.
-The exit handler has not run, so no `pthread_kill(main, SIGTERM)` was sent and
-the main thread has no signal to receive.  This is not a missing-syscall
-failure and not file VFS: the file path reached EOF and decoded.  It is a
-playback-thread lock/futex wait.  No VLC code or kernel fix for this new
-blocker is claimed here; the next diagnostic is the futex/Krita A1 path.
+not in a futex wait.  The exit handler has not run, so no
+`pthread_kill(main, SIGTERM)` was sent and the main thread has no signal to
+receive.  This is not a missing-syscall failure and not file VFS: the file
+path reached EOF and decoded.
+
+The later futex-word mapping corrected the "playback-thread lock/futex wait"
+interpretation: `tid62` is idle on the decoder `p_fifo` condition variable, and
+`tid60` is in `pthread_join` waiting for `tid62`.  The join futex word
+(`0x3e` in the later capture) is tid62's TID in its pthread descriptor, not a
+mutex owner.  The blocker is the OS's rejection of glibc `SIGCANCEL`=32, not
+a VLC lock cycle.  See the
+[pthread-cancel/SIGCANCEL fix record](../evidence/vlc/20261230-vlc-pthread-cancel-rt-signal-fix.md).
+The RT-signal kernel/ESPs and run scripts are listed above.
 
 Evidence: [hang record](../evidence/vlc/20261230-vlc-os-sigwaitfix-hang.md),
 [live VLC log](../evidence/vlc/20261230-vlc-os-sigwaitfix-live-vlc.log),
@@ -443,17 +460,18 @@ Evidence: [hang record](../evidence/vlc/20261230-vlc-os-sigwaitfix-hang.md),
 
 Remaining OS work:
 
-1. Resolve the VLC playback-thread untimed futex/lock wait using the
-   futex/Krita A1 diagnostic.  Then rebuild the kernel while keeping the
-   affinity and x86-64 `rt_sigtimedwait` changes, update the VLC ESP, and
-   rerun `build/run-wsl-qemu-vlc-sigwaitfix.sh`.  The sigwaitfix run verified
-   `sigtimedwait PASS` and reached EOF/wav/araw/audio output, but hung at
-   `waiting decoder fifos to empty` with three playback threads blocked in
-   untimed futex waits.  The `--no-audio` diagnostic passed, narrowing the
-   normal hang to the audio decoder/ES/output path.  The next step is the
-   normal run with the read-only QMP futex-word/queue capture; audio-path
-   parameter variants are prepared as diagnostic ESPs with the same kernel.
-   The default acceptance launcher/ESP remain unchanged.
+1. Validate the built x86-64 real-time-signal kernel in the OS.  The normal
+   VLC hang was corrected to `pthread_join` waiting for the decoder thread
+   because SIGCANCEL=32 was not deliverable.  The kernel now accepts and
+   delivers x86-64 signals 1-64, restores the full 64-bit mask in
+   `rt_sigreturn`, and allows RT signalfd.  The new VLC ESP/script
+   (`build/wayland-only-vlc-esp-rtsignal`,
+   `build/run-wsl-qemu-vlc-rtsignal.sh`) and probe ESP/script
+   (`build/wayland-only-rt-signal-esp`,
+   `build/run-wsl-qemu-rt-signal-probe.sh`) are prepared; host validation
+   passes.  Guest reruns are pending the QEMU slot.  AArch64 and the int80
+   compat ABI remain safe rejections; AArch64 needs a separate signal-frame
+   implementation for RT signals.
 2. Wayland GUI: add Ubuntu's `qtwayland5` package (Qt5 Wayland platform plugin;
    its dependency closure is not in the current no-recommends set), set
    `QT_PLUGIN_PATH`, add a GUI launcher mode, and test a real window, input and
@@ -477,5 +495,6 @@ Remaining OS work:
 8. Integrate VLC and its media handlers into the Desktop Session app catalog.
 
 The system-apps VLC row remains "Partial (OS staged; version passes;
-`sigtimedwait` verified; playback hangs in untimed futex waits)" until the
-futex fix and VLC retry produce the headless playback markers.
+`sigtimedwait` verified; normal playback pending the SIGCANCEL/RT-signal guest
+rerun)" until the RT-signal fix and VLC retry produce the headless playback
+markers.

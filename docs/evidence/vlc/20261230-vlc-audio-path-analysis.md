@@ -1,5 +1,14 @@
 # VLC audio-path isolation after the no-audio pass
 
+> **2026-12-30 correction:** The later futex-word mapping identified tid60's
+> wait as a `pthread_join` join word in tid62's pthread descriptor, not a
+> VLC lock, and tid62 as idle on the empty decoder `p_fifo`.  The normal hang
+> was caused by the OS rejecting glibc SIGCANCEL=32, not by the audio module
+> stack.  The audio-path isolation below remains useful as a negative result,
+> but its lock/futex classification and recommended futex diagnostic are
+> superseded by the
+> [pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md).
+
 ## Result already obtained
 
 The `--no-audio` diagnostic run passed.  The serial log is
@@ -120,9 +129,11 @@ Prepared ESP manifest: [audio-path diagnostic ESPs](../../../build/wayland-only-
 
 ### Priority 0: normal run plus read-only QMP futex-word/queue capture
 
-No new ESP and no new kernel are required.  Use the existing default
-`sigwaitfix` ESP/kernel and the read-only collection flow.  This is the
-single most informative next run:
+The later pthread-cancel diagnosis supersedes this priority.  The futex-word
+capture was performed and corrected the lock interpretation; the current next
+step is the RT-signal probe/VLC acceptance in the
+[pthread-cancel/SIGCANCEL fix record](20261230-vlc-pthread-cancel-rt-signal-fix.md).
+The historical collection command follows:
 
 ```sh
 # from WSL, background
@@ -189,9 +200,9 @@ read-only capture/release flow.  `--no-video` was not built as an ESP (the
 WAV has no video ES; source audit shows no video involvement); it is only a
 control if needed.
 
-No new kernel is required for any of these; the normal default ESP is the
-only ESP needed for Priority 0.  A futex WAIT/WAKE trace kernel is only a
-later fallback if the futex word/queue data is ambiguous.
+These audio-path variants remain optional historical diagnostics; the actual
+blocker required the RT-signal kernel, not an audio variant.  A futex
+WAIT/WAKE trace kernel is not needed for the corrected pthread-cancel path.
 
 No QEMU was started, the data image was not mounted or modified, and no
 Krita/File Manager/Settings file was touched.  Nothing was committed.

@@ -184,7 +184,7 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 - Evidence:
   - `docs/evidence/linux-glibc-signal/20261225-004241.md`
 - Limitations:
-  - First x86-64 signal slice only: SA_RESTART is stored but blocking syscalls are not interrupted/restarted; EINTR wiring, asynchronous delivery to user-spinning threads, queued delivery for signals 32-64, signal stop/continue job control, rt_sigpending/pause/sigsuspend/sigtimedwait and compat32 signal frames remain missing. Wine, WoW64 and SteamSetup remain unsupported.
+  - At the recorded 2026-12-25 gate this was the first x86-64 signal slice: SA_RESTART is stored but blocking syscalls are not interrupted/restarted; EINTR wiring, asynchronous delivery to user-spinning threads, signal stop/continue job control, rt_sigpending/pause/sigsuspend and compat32 signal frames remain missing. Current source also adds x86-64 real-time signal delivery 32-64 (SIGCANCEL/SIGSETXID included), full 64-bit rt_sigreturn mask and RT signalfd; host validation passes and the guest rerun is pending. Multi-instance RT queueing, AArch64 signal frames/rt_sigtimedwait and Wine/WoW64/SteamSetup remain unsupported.
   - Cross-process signaling permissions are limited to the same TGID or direct parent/child; there is no UID/session model, process-group broadcast, core dump or full SIGCHLD wait-status semantics.
   - The recorded gate run was dirty because other agents' uncommitted work was present in the shared tree; the signal slice's own signal/fork/spawn regression runs are described in docs/linux-signals.md.
   - The combined spawn and signal commit also includes posix_spawn/vfork work; this entry claims only x86-64 user signal frames.
