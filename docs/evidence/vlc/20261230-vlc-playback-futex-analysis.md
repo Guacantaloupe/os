@@ -158,41 +158,59 @@ requeue/PI operation for these VLC waits.
 
 ## Prepared next diagnostics
 
-1. **Futex word/owner read (no new ESP).**  A read-only QMP script is at
-   `build/vlc-research/qmp-read-futex-words.py`.  On the next VLC hang it will:
+1. **Futex word/owner read and repeatable hang collection.**  The read-only
+   QMP flow is prepared:
 
-   - read each group 54 thread's `pml4` (to prove they match) and
-     `linux_futex_address`/bitset;
-   - walk the VLC page table through QMP `xp` and print the 32-bit futex word
-     and a 64-byte window around it.
+   - `build/vlc-research/collect-vlc-hang.sh <qmp-socket> <output-prefix>`
+     captures QMP status/registers, the live thread table, futex words/windows,
+     and the kernel futex queue chains into `<prefix>-qmp.txt`,
+     `<prefix>-threads.txt`, and `<prefix>-futex.txt`.
+   - `qmp-read-futex-words.py` reads each group 54 thread's `pml4` (to prove
+     they match), `linux_futex_address`/bitset, the 32-bit word and a 64-byte
+     window through the VLC page table, and cross-checks the kernel's
+     `linux_futex_queues` buckets.
 
    If the word is 0 and the waiter is queued, that is a lost wake; if it is
-   held by another VLC thread, that is a lock cycle.  The script has only been
-   syntax-checked; it has not been run against a QEMU.
+   held by another VLC thread, that is a lock cycle.  The scripts have only
+   been syntax-checked; the guest-side run has not happened.
 
-2. **No-audio VLC variant (diagnostic only).**  Host validation passed:
+2. **No-audio diagnostic (built and host-validated).**  The diagnostic
+   launcher/ESP is built as:
 
-   ```text
-   vlc ... --aout dummy --vout dummy --play-and-exit --no-media-library \
-       --no-audio /data/users/vlc/tmp/vlc-probe.wav
-   exit 0
-   ```
+   - launcher: `build/vlc-noaudio-launcher/vlc-noaudio-launcher.elf`
+     (SHA-256 `5d04e514...`), built with `-DVLC_NO_AUDIO_DIAG=1`;
+   - ESP: `build/wayland-only-vlc-esp-noaudio`, a copy of the sigwaitfix ESP
+     with the same kernel and only `linux-smoke.elf` replaced/redigested;
+   - run script: `build/run-wsl-qemu-vlc-noaudio.sh`;
+   - host validation: the launcher prints `preflight PASS`, `sigtimedwait
+     PASS`, probe-wav, version 0, probe-wav-child, `headless WAV playback
+     exit status 0`, `playback opened/demux/eof/playlist-end PASS`,
+     `noaudio decoder-present no`, `noaudio audio-out-dummy-present yes`,
+     `linux-vlc: vlc-noaudio PASS`.  Log:
+     [host no-audio launcher log](20261230-vlc-host-noaudio-launcher.log).
 
-   The host log ([saved here](20261230-vlc-host-noaudio.log)) still initializes
-   `adummy`, opens the WAV, reaches EOF, ends the playlist and exits; it has
-   no `using audio decoder module` line.  This variant would be a separate
-   diagnostic launcher/ESP; the normal acceptance logic and markers would
-   remain unchanged.  It has not been built into an
-   ESP.  If a guest no-audio run exits, the blocker is in the audio
+   The diagnostic adds `--no-audio` to the existing dummy-audio/dummy-video
+   playback args.  The normal acceptance build remains byte-identical:
+   default launcher SHA-256
+   `9782869b007b350a6fa6ad1344cdcb42db8672b9bcd7863ec7ee52ab984f4fd3`,
+   default ESP `build/wayland-only-vlc-esp-sigwaitfix`, default command
+   `build/run-wsl-qemu-vlc-sigwaitfix.sh`.  Its checks still require the
+   decoder and `adummy` markers and `linux-vlc: vlc-probe PASS`; the diagnostic
+   uses the distinct `linux-vlc: vlc-noaudio` marker and does not imply
+   acceptance.  If the guest no-audio run exits, the blocker is in the audio
    decoder/ES path; if it hangs, the input/ES/exit path is involved.
 
-3. **Kernel futex trace (if the word read is ambiguous).**  Add a small
-   group-54 trace ring recording WAIT/WAKE with tid, pml4, address, value,
-   bitset, deadline, result, woken count, and the `on_cpu`/`wake_pending`
-   outcome, dumped through the existing debug-syscall/serial path after a
-   launcher timeout.  That would show an unpaired WAKE, a bitset/address/PML4
-   miss, or a wake deferred without promotion.  No such kernel change has
-   been made.
+3. **Current kernel sufficiency.**  The sigwaitfix kernel is sufficient for
+   the initial hang capture; no debug kernel is needed.  It exposes
+   `threads` (`0xffffffff80385750`), `thread_count` (`0xffffffff80385758`),
+   and `linux_futex_queues` (`0xffffffff803acef0`) in its symbol table, and
+   the `thread_t` fields expose `pml4`, futex address/bitset/waiting, and the
+   futex queue chain.  The QMP flow uses HMP `x`/`xp`; no KASLR or DWARF is
+   needed.  A kernel futex WAIT/WAKE trace ring would require a separate
+   diagnostic kernel/ESP and would only be prepared if the word/queue data is
+   ambiguous; no such kernel is prepared yet.
 
-No new QEMU was started, no data image was mounted or modified, and no
-Krita/File Manager/Settings files were touched.  Nothing was committed.
+See the [next-round diagnostic runbook](vlc-hang-diagnostic-runbook.md) for
+the two exact QEMU run commands, expected markers, and the QMP capture/release
+sequence.  No new QEMU was started, no data image was mounted or modified, and
+no Krita/File Manager/Settings files were touched.  Nothing was committed.

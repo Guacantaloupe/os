@@ -46,6 +46,7 @@
 #define HOME_DIR "/data/users/vlc"
 #define PROBE_WAV HOME_DIR "/tmp/vlc-probe.wav"
 #define PROBE_LOG HOME_DIR "/vlc-probe.log"
+#define AOUT_DIAG_PATH HOME_DIR "/tmp/vlc-audiodiag-out.wav"
 #define MODULE_LOG HOME_DIR "/vlc-modules.txt"
 #define NONROOT_SHIM VLC_ROOT "/libvlc-nonroot.so"
 #define PROBE_RATE 44100U
@@ -57,6 +58,10 @@
 #define RESULT_MARKER "linux-vlc: vlc-version"
 #elif defined(VLC_MODULE_PROBE)
 #define RESULT_MARKER "linux-vlc: vlc-modules"
+#elif defined(VLC_AUDIO_DIAG)
+#define RESULT_MARKER "linux-vlc: vlc-audiodiag"
+#elif defined(VLC_NO_AUDIO_DIAG)
+#define RESULT_MARKER "linux-vlc: vlc-noaudio"
 #else
 #define RESULT_MARKER "linux-vlc: vlc-probe"
 #endif
@@ -518,13 +523,63 @@ int main(int argc, char **argv)
             (char *)"--intf", (char *)"dummy",
             (char *)"--no-dbus",
             (char *)"--no-video-title-show",
+#if defined(VLC_AUDIO_DIAG_AOUT_FILE)
+            (char *)"--aout", (char *)"file",
+            (char *)"--audiofile-file", (char *)AOUT_DIAG_PATH,
+#else
             (char *)"--aout", (char *)"dummy",
+#endif
             (char *)"--vout", (char *)"dummy",
+#if defined(VLC_AUDIO_DIAG_AVCODEC)
+            (char *)"--codec", (char *)"avcodec",
+#elif defined(VLC_AUDIO_DIAG_NO_STRETCH)
+            (char *)"--no-audio-time-stretch",
+#elif defined(VLC_AUDIO_DIAG_RESAMPLER_UGLY)
+            (char *)"--audio-resampler", (char *)"ugly",
+#elif defined(VLC_AUDIO_DIAG_CLOCK_SYNC0)
+            (char *)"--clock-synchro", (char *)"0",
+#elif defined(VLC_NO_AUDIO_DIAG)
+            (char *)"--no-audio",
+#endif
             (char *)"--play-and-exit",
             (char *)"--no-media-library",
             (char *)PROBE_WAV,
             NULL
         };
+#if defined(VLC_AUDIO_DIAG)
+        const struct {
+            const char *name;
+            const char *text;
+        } playback_checks[] = {
+            { "opened", "successfully opened" },
+            { "demux", "using demux module" },
+            { "eof", "EOF reached" },
+            { "playlist-end", "end of playlist, exiting" },
+#if defined(VLC_AUDIO_DIAG_AVCODEC)
+            { "decoder-avcodec", "using audio decoder module \"avcodec\"" },
+#else
+            { "decoder", "using audio decoder module" },
+#endif
+#if defined(VLC_AUDIO_DIAG_AOUT_FILE)
+            { "audio-out-file", "using audio output module \"afile\"" },
+#else
+            { "audio-out-dummy", "using audio output module \"adummy\"" },
+#endif
+#if defined(VLC_AUDIO_DIAG_RESAMPLER_UGLY)
+            { "audio-resampler-ugly", "using audio resampler module \"ugly\"" },
+#endif
+        };
+#elif defined(VLC_NO_AUDIO_DIAG)
+        const struct {
+            const char *name;
+            const char *text;
+        } playback_checks[] = {
+            { "opened", "successfully opened" },
+            { "demux", "using demux module" },
+            { "eof", "EOF reached" },
+            { "playlist-end", "end of playlist, exiting" },
+        };
+#else
         const struct {
             const char *name;
             const char *text;
@@ -534,6 +589,7 @@ int main(int argc, char **argv)
             { "decoder", "using audio decoder module" },
             { "audio-out-dummy", "using audio output module \"adummy\"" },
         };
+#endif
         char *log_text;
         int playback_failed = 0;
 
@@ -578,8 +634,9 @@ int main(int argc, char **argv)
         }
         /* VLC exits 0 even when the input cannot be opened, and a failed or
          * empty input still initializes the dummy audio output.  Require the
-         * verbose log to show the input open plus generic demux/decoder
-         * modules (the host uses wav/araw, but do not hard-code those names). */
+         * verbose log to show the input open plus the selected demux/decoder
+         * path (the normal probe also requires the dummy audio output; the
+         * no-audio diagnostic checks the input/exit path instead). */
         log_text = read_whole_file(PROBE_LOG);
         if (log_text == NULL) {
             printf("linux-vlc: cannot read %s\n", PROBE_LOG);
@@ -595,6 +652,23 @@ int main(int argc, char **argv)
             fflush(stdout);
             if (!present) playback_failed = 1;
         }
+#if defined(VLC_AUDIO_DIAG_NO_STRETCH)
+        if (strstr(log_text, "using audio filter module \"scaletempo\"")) {
+            printf("linux-vlc: audiodiag scaletempo-present yes\n");
+            playback_failed = 1;
+        } else {
+            printf("linux-vlc: audiodiag scaletempo-present no\n");
+        }
+        fflush(stdout);
+#endif
+#if defined(VLC_NO_AUDIO_DIAG)
+        printf("linux-vlc: noaudio decoder-present %s\n",
+               strstr(log_text, "using audio decoder module") ? "yes" : "no");
+        printf("linux-vlc: noaudio audio-out-dummy-present %s\n",
+               strstr(log_text, "using audio output module \"adummy\"")
+                   ? "yes" : "no");
+        fflush(stdout);
+#endif
         if (playback_failed) {
             size_t log_length = strlen(log_text);
             const char *log_start = log_text;

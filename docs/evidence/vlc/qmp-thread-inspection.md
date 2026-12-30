@@ -27,9 +27,16 @@ with `x/Nbx` and stop at NUL.
 For the sigwaitfix kernel (`build/isolated-x86_64-kernel-sigwaitfix/kernel.elf`):
 
 ```text
-threads         0xffffffff80385750  (thread_t **)
-thread_count    0xffffffff80385758  (int)
+threads             0xffffffff80385750  (thread_t **)
+thread_count        0xffffffff80385758  (int)
+linux_futex_queues  0xffffffff803acef0  (thread_t *[64])
 ```
+
+The current kernel is sufficient for the initial VLC hang capture: the
+symbols are present, the `thread_t` structure is laid out as below, and the
+QMP flow reads memory through HMP `x`/`xp`.  No KASLR/DWARF or custom debug
+kernel is needed.  A futex WAIT/WAKE trace ring would only be needed if the
+word/queue data were ambiguous; no such trace kernel is prepared yet.
 
 `thread_t` offsets used by the reader (this build):
 
@@ -57,12 +64,40 @@ the kernel changes.
 
 Reproduction scripts in `build/vlc-research/`:
 
+- `collect-vlc-hang.sh` - the repeatable hang flow: captures QMP status,
+  thread table, futex words/windows, and futex queue chains while QEMU is
+  alive.  It does not start/stop QEMU or touch the data image.
 - `qmp-read-threads.py` - reads and prints the live thread table
   (`state`, `wake_deadline`, `linux_futex_waiting`, futex address, group id).
 - `qmp-inspect.py` - status, CPUs and current-CPU registers.
+- `qmp-read-futex-words.py` - translates group 54 futex VAs through the VLC
+  PML4, prints the 32-bit futex word/window, and reads `linux_futex_queues`.
 - `read-live-vlc-log.sh` - attaches the data image read-only and dumps
   `/users/vlc/vlc-probe.log` without mounting or modifying it.
 - `qmp-quit.py` - sends QMP `quit` to release the QEMU.
+
+Exact hang-capture commands (run while the relevant QEMU is still alive):
+
+```sh
+# ordinary sigwaitfix retest, full acceptance command
+bash build/vlc-research/collect-vlc-hang.sh \
+    /tmp/os-vlc-sigwaitfix-qmp.sock build/vlc-hang-sigwaitfix
+
+# --no-audio diagnostic
+bash build/vlc-research/collect-vlc-hang.sh \
+    /tmp/os-vlc-noaudio-qmp.sock build/vlc-hang-noaudio
+```
+
+The three outputs are `<prefix>-qmp.txt`, `<prefix>-threads.txt` and
+`<prefix>-futex.txt`.  The QMP connection is read-only; the normal launcher
+acceptance logic is not involved or changed.  After the capture, release the
+corresponding QEMU with:
+
+```sh
+python3 build/vlc-research/qmp-quit.py --socket /tmp/os-vlc-sigwaitfix-qmp.sock
+# or
+python3 build/vlc-research/qmp-quit.py --socket /tmp/os-vlc-noaudio-qmp.sock
+```
 
 Captured evidence from the sigwaitfix hang:
 
@@ -79,3 +114,7 @@ VLC playback threads (group 54, tids 55/60/62) were blocked in untimed futex
 waits (`linux_futex_waiting=1`, `wake_deadline=0`) at distinct futex
 addresses.  That is the basis for classifying the hang as a playback-thread
 lock/futex wait rather than the new sigwait syscall or file VFS.
+
+For the full next-run sequence (ordinary retest, `--no-audio` diagnostic,
+capture and release), see the
+[VLC next-round diagnostic runbook](vlc-hang-diagnostic-runbook.md).

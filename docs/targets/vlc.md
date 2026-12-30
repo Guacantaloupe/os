@@ -2,8 +2,8 @@
 
 ## Status
 
-**sigwaitfix verified in OS; playback now reaches EOF/decoder and hangs in
-untimed futex waits in VLC playback threads.** The official Ubuntu 24.04
+**sigwaitfix verified in OS; the no-audio control passes; the normal audio
+decoder path still hangs in untimed futex waits.** The official Ubuntu 24.04
 `vlc 3.0.20-3build6` package closure is pinned, assembled, and passes host
 `--version`, module-list and headless dummy-output playback probes. The
 materialized runtime was staged into `/root/blender-data-gpt.img:/vlc` on
@@ -22,7 +22,17 @@ blocked in untimed futex waits (`linux_futex_waiting=1`, no
 `pthread_kill(main, SIGTERM)` has been sent.  The remaining blocker is a
 playback-thread futex/lock wait, not file VFS and not the new syscall.  The
 VLC QEMU was released after saving the evidence; the next step is the futex
-diagnostic.  There is still **no successful OS VLC playback marker, no VLC
+diagnostic.  The `--no-audio` diagnostic run passed (`vlc-noaudio PASS`,
+`headless WAV playback exit status 0`, opened/demux/eof/playlist-end PASS,
+decoder-present no, audio-out-dummy-present yes), so input/ES/exit and dummy
+audio-output initialization are not the blocker.  The normal run's extra
+thread is the audio decoder thread; the araw/scaletempo/adummy/file modules
+have no blocking primitives of their own, and the audio-output core has only
+mutexes (no thread, condvar wait or timer).  The immediate next step is the
+normal run with the read-only QMP futex-word/queue capture; parameter
+variants (avcodec, no-stretch, aout-file, resampler-ugly, clock-sync0) are
+prepared as separate diagnostic ESPs with the same kernel.  No new kernel is
+required.  The default acceptance ESP/launcher remain unchanged.  There is still **no successful OS VLC playback marker, no VLC
 window, no audio-device test and no GPU context in the OS**.
 
 Evidence:
@@ -54,6 +64,15 @@ Evidence:
 - [QMP thread-inspection procedure](../evidence/vlc/qmp-thread-inspection.md)
 - [offline playback futex analysis](../evidence/vlc/20261230-vlc-playback-futex-analysis.md)
 - [host no-audio diagnostic log](../evidence/vlc/20261230-vlc-host-noaudio.log)
+- [host no-audio launcher validation log](../evidence/vlc/20261230-vlc-host-noaudio-launcher.log)
+- [OS no-audio diagnostic run serial log](../evidence/vlc/20261230-vlc-noaudio-run-serial.log)
+- [audio-path isolation analysis](../evidence/vlc/20261230-vlc-audio-path-analysis.md)
+- [no-audio diagnostic ESP manifest](../../build/wayland-only-vlc-esp-noaudio.manifest.txt)
+- [no-audio diagnostic run script](../../build/run-wsl-qemu-vlc-noaudio.sh)
+- [audio-path diagnostic ESP manifest](../../build/wayland-only-vlc-esp-audiodiag.manifest.txt)
+- [audio-path diagnostic run script](../../build/run-wsl-qemu-vlc-audiodiag.sh)
+- [VLC hang collection script](../../build/vlc-research/collect-vlc-hang.sh)
+- [VLC next-round diagnostic runbook](../evidence/vlc/vlc-hang-diagnostic-runbook.md)
 
 ## Package base: no official Linux AppImage
 
@@ -430,7 +449,11 @@ Remaining OS work:
    rerun `build/run-wsl-qemu-vlc-sigwaitfix.sh`.  The sigwaitfix run verified
    `sigtimedwait PASS` and reached EOF/wav/araw/audio output, but hung at
    `waiting decoder fifos to empty` with three playback threads blocked in
-   untimed futex waits.
+   untimed futex waits.  The `--no-audio` diagnostic passed, narrowing the
+   normal hang to the audio decoder/ES/output path.  The next step is the
+   normal run with the read-only QMP futex-word/queue capture; audio-path
+   parameter variants are prepared as diagnostic ESPs with the same kernel.
+   The default acceptance launcher/ESP remain unchanged.
 2. Wayland GUI: add Ubuntu's `qtwayland5` package (Qt5 Wayland platform plugin;
    its dependency closure is not in the current no-recommends set), set
    `QT_PLUGIN_PATH`, add a GUI launcher mode, and test a real window, input and

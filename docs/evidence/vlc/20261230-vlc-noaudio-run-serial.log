@@ -1,0 +1,1655 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI QEMU HARDDISK QM00013 " from PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)/Sata(0x0,0xFFFF,0x0): Not Found
+BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+[01;01H[01;01H=== kernel m0 (c) : boot ===
+pci early legacy quiescence: 11 functions, 0 failures
+bootloader: Limine 12.11.1
+hhdm offset: ffff800000000000
+kernel: phys 71044000 virt ffffffff80000000
+display: reserved 1 boot framebuffer range(s) before allocation
+madt iso: bus 0 irq 0 -> gsi 2 flags 0
+madt iso: bus 0 irq 5 -> gsi 5 flags d
+madt iso: bus 0 irq 9 -> gsi 9 flags d
+madt iso: bus 0 irq 10 -> gsi 10 flags d
+madt iso: bus 0 irq 11 -> gsi 11 flags d
+display: RGB framebuffer ready (1280 x 800, 1280 pixels/row)
+Windows PE forwarded-export parse/resolve/depth PASS
+Windows PE ordinal-zero import PASS
+Windows PE32+ DLL/named+ordinal-imports/IAT/ASLR/W^X/reclaim PASS
+pci: MCFG validated 1 regions; 0 nonzero-segment regions are read-only
+pci: reachable topology verified after MCFG quiescence
+display: framebuffer range 80000000+4096000 is uniquely contained by PCI 00:01.0 BAR0 range 80000000+16777216; this does not prove active scanout ownership
+gpu: discovered other PCI 00:01.0 1234:1111 sub=1af4:1100 class=030000 rev=02 hdr=00 (no native driver binding)
+gpu:   firmware BAR0 MMIO 0x80000000 prefetchable
+gpu:   firmware BAR2 MMIO 0x81684000
+gpu: discovered other PCI 04:00.0 1af4:1050 sub=1af4:1100 class=038000 rev=01 hdr=00 (no native driver binding)
+gpu:   firmware BAR4 MMIO 0x800000000 64-bit prefetchable
+gpu:   BAR5 continues the preceding 64-bit BAR
+vtd: iommu at fed90000 (ver 10)
+vtd: second-level paging width = 39-bit (39-bit fallback)
+vtd: translation enabled; bus mastering remains policy-gated
+iommu: DMA translation backend initialized
+memory map: 108 entries
+  [ 0] 0000000000000000 - 0000000000002000         8 KiB  bootloader-reclaimable
+  [ 1] 0000000000002000 - 0000000000087000       532 KiB  usable
+  [ 2] 0000000000087000 - 0000000000088000         4 KiB  bootloader-reclaimable
+  [ 3] 0000000000088000 - 00000000000a0000        96 KiB  usable
+  [ 4] 0000000000100000 - 0000000000800000      7168 KiB  usable
+  [ 5] 0000000000800000 - 0000000000808000        32 KiB  acpi-nvs
+  [ 6] 0000000000808000 - 000000000080b000        12 KiB  usable
+  [ 7] 000000000080b000 - 000000000080c000         4 KiB  acpi-nvs
+  [ 8] 000000000080c000 - 0000000000810000        16 KiB  usable
+  [ 9] 0000000000810000 - 0000000000900000       960 KiB  acpi-nvs
+  [10] 0000000000900000 - 0000000001780000     14848 KiB  bootloader-reclaimable
+  [11] 0000000001780000 - 000000006fffe000   1810936 KiB  usable
+  [12] 000000006fffe000 - 0000000070265000      2460 KiB  bootloader-reclaimable
+  [13] 0000000070265000 - 0000000070266000         4 KiB  kernel-and-modules
+  [14] 0000000070266000 - 0000000070268000         8 KiB  bootloader-reclaimable
+  [15] 0000000070268000 - 000000007026b000        12 KiB  kernel-and-modules
+  [16] 000000007026b000 - 000000007026d000         8 KiB  bootloader-reclaimable
+  [17] 000000007026d000 - 0000000070277000        40 KiB  kernel-and-modules
+  [18] 0000000070277000 - 0000000070279000         8 KiB  bootloader-reclaimable
+  [19] 0000000070279000 - 0000000070281000        32 KiB  kernel-and-modules
+  [20] 0000000070281000 - 0000000070283000         8 KiB  bootloader-reclaimable
+  [21] 0000000070283000 - 000000007028d000        40 KiB  kernel-and-modules
+  [22] 000000007028d000 - 000000007028f000         8 KiB  bootloader-reclaimable
+  [23] 000000007028f000 - 0000000070290000         4 KiB  kernel-and-modules
+  [24] 0000000070290000 - 0000000070292000         8 KiB  bootloader-reclaimable
+  [25] 0000000070292000 - 0000000070293000         4 KiB  kernel-and-modules
+  [26] 0000000070293000 - 0000000070295000         8 KiB  bootloader-reclaimable
+  [27] 0000000070295000 - 00000000702d2000       244 KiB  kernel-and-modules
+  [28] 00000000702d2000 - 00000000702d4000         8 KiB  bootloader-reclaimable
+  [29] 00000000702d4000 - 0000000070301000       180 KiB  kernel-and-modules
+  [30] 0000000070301000 - 0000000070303000         8 KiB  bootloader-reclaimable
+  [31] 0000000070303000 - 0000000070313000        64 KiB  kernel-and-modules
+  [32] 0000000070313000 - 0000000070315000         8 KiB  bootloader-reclaimable
+  [33] 0000000070315000 - 0000000070319000        16 KiB  kernel-and-modules
+  [34] 0000000070319000 - 000000007031b000         8 KiB  bootloader-reclaimable
+  [35] 000000007031b000 - 000000007031f000        16 KiB  kernel-and-modules
+  [36] 000000007031f000 - 0000000070321000         8 KiB  bootloader-reclaimable
+  [37] 0000000070321000 - 0000000070325000        16 KiB  kernel-and-modules
+  [38] 0000000070325000 - 0000000070327000         8 KiB  bootloader-reclaimable
+  [39] 0000000070327000 - 0000000070410000       932 KiB  kernel-and-modules
+  [40] 0000000070410000 - 0000000070412000         8 KiB  bootloader-reclaimable
+  [41] 0000000070412000 - 0000000070619000      2076 KiB  kernel-and-modules
+  [42] 0000000070619000 - 000000007061b000         8 KiB  bootloader-reclaimable
+  [43] 000000007061b000 - 0000000070655000       232 KiB  kernel-and-modules
+  [44] 0000000070655000 - 0000000070657000         8 KiB  bootloader-reclaimable
+  [45] 0000000070657000 - 0000000070658000         4 KiB  kernel-and-modules
+  [46] 0000000070658000 - 000000007065a000         8 KiB  bootloader-reclaimable
+  [47] 000000007065a000 - 000000007065b000         4 KiB  kernel-and-modules
+  [48] 000000007065b000 - 000000007065d000         8 KiB  bootloader-reclaimable
+  [49] 000000007065d000 - 00000000707d9000      1520 KiB  kernel-and-modules
+  [50] 00000000707d9000 - 00000000707db000         8 KiB  bootloader-reclaimable
+  [51] 00000000707db000 - 0000000070815000       232 KiB  kernel-and-modules
+  [52] 0000000070815000 - 0000000070817000         8 KiB  bootloader-reclaimable
+  [53] 0000000070817000 - 00000000708b4000       628 KiB  kernel-and-modules
+  [54] 00000000708b4000 - 00000000708b6000         8 KiB  bootloader-reclaimable
+  [55] 00000000708b6000 - 00000000708ec000       216 KiB  kernel-and-modules
+  [56] 00000000708ec000 - 00000000708ee000         8 KiB  bootloader-reclaimable
+  [57] 00000000708ee000 - 000000007098b000       628 KiB  kernel-and-modules
+  [58] 000000007098b000 - 000000007098d000         8 KiB  bootloader-reclaimable
+  [59] 000000007098d000 - 0000000070ba1000      2128 KiB  kernel-and-modules
+  [60] 0000000070ba1000 - 0000000070ba3000         8 KiB  bootloader-reclaimable
+  [61] 0000000070ba3000 - 0000000070ba4000         4 KiB  kernel-and-modules
+  [62] 0000000070ba4000 - 0000000070ba6000         8 KiB  bootloader-reclaimable
+  [63] 0000000070ba6000 - 0000000070bd1000       172 KiB  kernel-and-modules
+  [64] 0000000070bd1000 - 0000000070bd3000         8 KiB  bootloader-reclaimable
+  [65] 0000000070bd3000 - 0000000070bd4000         4 KiB  kernel-and-modules
+  [66] 0000000070bd4000 - 0000000070bd6000         8 KiB  bootloader-reclaimable
+  [67] 0000000070bd6000 - 0000000070be5000        60 KiB  kernel-and-modules
+  [68] 0000000070be5000 - 0000000070be7000         8 KiB  bootloader-reclaimable
+  [69] 0000000070be7000 - 0000000070be8000         4 KiB  kernel-and-modules
+  [70] 0000000070be8000 - 0000000070bea000         8 KiB  bootloader-reclaimable
+  [71] 0000000070bea000 - 0000000070bef000        20 KiB  kernel-and-modules
+  [72] 0000000070bef000 - 0000000070bf1000         8 KiB  bootloader-reclaimable
+  [73] 0000000070bf1000 - 0000000070df1000      2048 KiB  kernel-and-modules
+  [74] 0000000070df1000 - 0000000070df3000         8 KiB  bootloader-reclaimable
+  [75] 0000000070df3000 - 0000000070f5b000      1440 KiB  kernel-and-modules
+  [76] 0000000070f5b000 - 0000000070f5d000         8 KiB  bootloader-reclaimable
+  [77] 0000000070f5d000 - 0000000070f60000        12 KiB  kernel-and-modules
+  [78] 0000000070f60000 - 0000000070f62000         8 KiB  bootloader-reclaimable
+  [79] 0000000070f62000 - 0000000071029000       796 KiB  kernel-and-modules
+  [80] 0000000071029000 - 000000007102b000         8 KiB  bootloader-reclaimable
+  [81] 000000007102b000 - 000000007102f000        16 KiB  kernel-and-modules
+  [82] 000000007102f000 - 0000000071031000         8 KiB  bootloader-reclaimable
+  [83] 0000000071031000 - 0000000071037000        24 KiB  kernel-and-modules
+  [84] 0000000071037000 - 0000000071039000         8 KiB  bootloader-reclaimable
+  [85] 0000000071039000 - 000000007103f000        24 KiB  kernel-and-modules
+  [86] 000000007103f000 - 0000000071044000        20 KiB  bootloader-reclaimable
+  [87] 0000000071044000 - 0000000079938000    140240 KiB  kernel-and-modules
+  [88] 0000000079938000 - 0000000079afe000      1816 KiB  bootloader-reclaimable
+  [89] 0000000079afe000 - 000000007befe000     36864 KiB  usable
+  [90] 000000007befe000 - 000000007bf92000       592 KiB  bootloader-reclaimable
+  [91] 000000007bf92000 - 000000007db88000     28632 KiB  usable
+  [92] 000000007db88000 - 000000007ed3f000     18140 KiB  bootloader-reclaimable
+  [93] 000000007ed3f000 - 000000007ee00000       772 KiB  mapped-reserved
+  [94] 000000007ee00000 - 000000007f8ed000     11188 KiB  bootloader-reclaimable
+  [95] 000000007f8ed000 - 000000007faed000      2048 KiB  mapped-reserved
+  [96] 000000007faed000 - 000000007fb6d000       512 KiB  reserved
+  [97] 000000007fb6d000 - 000000007fb7f000        72 KiB  acpi-reclaimable
+  [98] 000000007fb7f000 - 000000007fbff000       512 KiB  acpi-nvs
+  [99] 000000007fbff000 - 000000007fe06000      2076 KiB  bootloader-reclaimable
+  [100] 000000007fe06000 - 000000007fe07000         4 KiB  usable
+  [101] 000000007fe07000 - 000000007febc000       724 KiB  bootloader-reclaimable
+  [102] 000000007febc000 - 000000007ff40000       528 KiB  mapped-reserved
+  [103] 000000007ff40000 - 0000000080000000       768 KiB  acpi-nvs
+  [104] 0000000080000000 - 00000000803e8000      4000 KiB  framebuffer
+  [105] 00000000e0000000 - 00000000f0000000    262144 KiB  reserved
+  [106] 00000000ffc00000 - 0000000100000000      4096 KiB  reserved
+  [107] 0000000100000000 - 0000000180000000   2097152 KiB  usable
+usable memory: 3888 MiB
+M0-OK
+pmm: 1271 / 995353 pages used
+pmm alloc/free ok: 55a000 55b000 55a000
+heap ok: sum 332833500
+M1-OK
+gdt + tss loaded (bsp)
+idt loaded
+kernel breakpoint on cpu0 in thread ? (id 0)
+breakpoint survived
+madt: lapic fee00000, ioapic fec00000, 8 cpus
+lapic timer: ~62935000 ticks/s
+clock: realtime initialized from CMOS RTC (UTC assumed)
+ioapic at fec00000: version 20, 24 redirection entries (all masked)
+input: i8042 keyboard polling initialized (set-1 translation)
+10 timer ticks received (100 Hz)
+M2-OK
+CherryUSB OSAL sem/mutex/mqueue wakeup PASS
+bootdisk: module fs:fat-demo registered (size=1474560 phys=58a000)
+storage: FatFs FAT12 RAM boot volume mounted at /
+storage: FatFs VFS timestamp/attribute PASS
+storage: tmpfs mounted at /tmp
+storage: sysfs mounted at /sys
+bootdisk: module fs:ext-demo registered (size=2097152 phys=1780000)
+storage: lwext4 ext volume mounted read-write on RAM at /ext
+storage: boot FAT volume mounted at /ext/fat
+storage: lwext4 VFS create/write/sync/read/unlink PASS
+storage: immutable mlibc runtime modules mounted at /lib
+ACPI: RSDP 0x000000007FB7E014 000024 (v02 BOCHS )
+ACPI: XSDT 0x000000007FB7D0E8 00005C (v01 BOCHS  BXPC     00000001      01000013)
+ACPI: FACP 0x000000007FB79000 0000F4 (v03 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: DSDT 0x000000007FB7A000 002556 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: FACS 0x000000007FBDD000 000040
+ACPI: APIC 0x000000007FB78000 0000B0 (v03 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: HPET 0x000000007FB77000 000038 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: MCFG 0x000000007FB76000 00003C (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: DMAR 0x000000007FB75000 000088 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: WAET 0x000000007FB74000 000028 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: BGRT 0x000000007FB73000 000038 (v01 INTEL  EDK2     00000002      01000013)
+Module-level evaluation   :  (Definition Block level)
+Module-level complete     :  (Definition Block level)
+
+ACPI table initialization:
+Table [DSDT: BXPC    ] (id 01) -  320 Objects with  41 Devices,   7 Regions,  104 Methods (35/69/9 Serial/Non/Cvt)
+ACPI: 1 ACPI AML tables successfully acquired and loaded
+Final data object initialization: Namespace contains 329 (0x149) objects
+ evxfevnt-0065 Enable                : System is already in ACPI mode
+Initializing General Purpose Events (GPEs):
+    Initialized GPE 00 to 3F [_GPE] 8 regs on interrupt 0x9 (SCI)
+Initializing Device/Processor/Thermal objects and executing _INI/_STA methods:
+   Enter evaluation       :  _SB.PCI0.PRES._INI (Method)
+   Exit evaluation        :  _SB.PCI0.PRES._INI
+    Executed 1 _INI methods requiring 0 _STA executions (examined 51 objects)
+acpica: tables, SCI event routing, and namespace objects initialized
+[cpu2] online (lapic id 2)
+[cpu6] online (lapic id 6)
+[cpu1] online (lapic id 1)
+[cpu7] online (lapic id 7)
+[cpu3] online (lapic id 3)
+[cpu5] online (lapic id 5)
+[cpu4] online (lapic id 4)
+smp: 8 cpu(s) online
+USER FAULT general protection error=0: terminating group 7 after driver-portio-deny-selftest (id 7) rip=400006
+driver isolation unauthorized port-I/O group teardown PASS
+compat32: 32-bit ring3 entry/int0x80/iret PASS (pid=8 cs=23 ss=2b ds=2b cf=1 sp=600000)
+compat32: set_thread_area/get_thread_area FS TLS PASS (entry=12 sel=63 base=500000 fs:[0]=11223344)
+compat: arch_prctl ARCH_SET_GS/GET_GS + ARCH_SET_FS/GET_FS + 64-bit SYSRET PASS (base=500000 gs:[0]=11223344 fs:[0]=11223344)
+compat32: LDT modify_ldt int 0x80 from CS=0x33 PASS (write=0 read=16 selector=0x0f desc=50f35000000fff)
+compat32: CS=0x23 exception to 64-bit rt_sigframe/rt_sigreturn PASS (cs=23 rip=40025e rsp=5ff800 fs=f eax=12345678)
+linux mmap noreplace miss: stage=address fd=18446744073709551615 file=anon bytes=4096 hint=1000000000 flags=100022 prot=3 off=0 pages=1 regions=1 mapped_pages=0 brk_pages=0 global_pages=3 pmm_used=2348 pmm_total=995353 errno=17
+linux mprotect: address=1000002000 bytes=8192 prot=3 regions=1 result=0
+linux mmap noreplace miss: stage=address fd=18446744073709551615 file=anon bytes=4096 hint=2000000000 flags=100022 prot=3 off=0 pages=1 regions=5 mapped_pages=4 brk_pages=0 global_pages=7 pmm_used=2356 pmm_total=995353 errno=17
+linux mmap noreplace miss: stage=address fd=18446744073709551615 file=anon bytes=4096 hint=400000 flags=100022 prot=3 off=0 pages=1 regions=4 mapped_pages=4 brk_pages=0 global_pages=7 pmm_used=2356 pmm_total=995353 errno=17
+linux layout: lazy PROT_NONE/MAP_NORESERVE reservation PASS (base=1000000000 bytes=67ef0000)
+linux layout: MAP_FIXED_NOREPLACE EEXIST-on-collision/free-map PASS
+linux layout: MAP_FIXED commit/mprotect/munmap of lazy reservation PASS
+Windows PE EXE->DLL ring3 call/result/reclaim PASS
+Windows PE -> msvcrt -> kernel32 malloc/free/string ABI PASS
+Win32 WriteFile import bridge PASS
+Win32 TLS and exception-filter API bridge PASS
+Win32 VirtualProtect/VirtualQuery API bridge PASS
+Win32 VirtualAlloc/VirtualFree API bridge PASS
+Win32 critical-section API bridge PASS
+Win32 UTF-8/ANSI conversion API bridge PASS
+Win32 atomic and string API bridge PASS
+Win32 time conversion API bridge PASS
+Win32 FindFirstFile/FindNextFile/FindClose bridge PASS
+Win32 GetFileAttributesEx bridge PASS
+Win32 FindFirstFileEx bridge PASS
+Win32 current-directory and relative path bridge PASS
+Win32 system-information API bridge PASS
+Win32 full-path and temp-path API bridge PASS
+Win32 disk-space API bridge PASS
+Win32 GetFileSize/SetFilePointer bridge PASS
+Win32 GetFileInformationByHandle bridge PASS
+Win32 FlushFileBuffers/SetEndOfFile bridge PASS
+Win32 GetFinalPathNameByHandle bridge PASS
+Win32 GetFileInformationByHandleEx bridge PASS
+Win32 GetFileInformationByHandleEx FileNameInfo/AttributeTag PASS
+Win32 GetFileTime bridge PASS
+Win32 SetFileTime bridge PASS
+Win32 SetFileAttributes bridge PASS
+Win32 FAT metadata bridge PASS
+Win32 GetFileAttributesW/CreateFileW/ReadFile/CloseHandle bridge PASS
+Win32 ANSI GetCommandLineA/GetFileAttributesA/CreateFileA bridge PASS
+Win32 environment GetEnvironmentVariableA/W bridge PASS
+Win32 CreateDirectoryA/W/RemoveDirectoryA/W bridge PASS
+Win32 startup information and ANSI environment strings bridge PASS
+Win32 performance counter and FILETIME bridge PASS
+driver isolation remote kill/IPI-ack/quiesce PASS
+process metrics selftest: single-thread PASS cpu_ticks=5 pages=2
+process metrics selftest: thread accounting PASS cpu_ticks=46 threads=2 pages=3
+process metrics selftest: PASS
+storage: lwext4 two-worker file operation check PASS
+network: lwIP NO_SYS core and loopback service started
+ponger: got label 100 data 0
+pinger: ack 1100
+ponger: got label 101 data 1
+pinger: ack 1101
+ponger: got label 102 data 2
+pinger: ack 1102
+ponger: got label 103 data 3
+pinger: ack 1103
+ponger: got label 104 data 4
+ipc ping-pong complete (rendezvous over capability handles)
+M3-OK
+pinger: ack 1104
+root task image: 23488 bytes
+driver-manager: accepted boot manifest manifest:driver:uart-echo (id 1)
+driver-manager: accepted boot manifest manifest:driver:ahci-dma-test (id 2)
+driver-manager: invalid MMIO range in cherryusb-host resource 1
+driver-manager: rejecting manifest module manifest:driver:cherryusb-host (overlapping or invalid MMIO range)
+driver-manager: accepted boot manifest manifest:driver:virtio-gpu-2d-x86_64 (id 12)
+e1000: IOMMU DMA buffer allocation/revocation PASS
+MMIO: install parent=0 phys=81200000 pages=1 platform-exception=0 owner=ffff80000020ce50 group=26 thread=26
+MMIO: Device authority accepted phys=81200000
+MMIO: object created phys=81200000
+MMIO: install finished parent=0 phys=81200000 handle=1
+e1000: first TX frame queued (350 bytes)
+e1000: 52:54:00:12:34:56 at 01:00.0, polling RX
+driver-manager: started manifest 2 (ahci-dma-test)
+[user:ahci-dma-test] AHCI Device vendor/device = 690126982
+e1000: first RX frame received (590 bytes)
+[user:ahci-dma-test] AHCI aligned DMA IOVA = 262144
+irq_bind: line 24 (gsi 4294967295) -> vector 96, endpoint 0xffff800000281160
+irq_dispatch: first interrupt on line 24
+irq_dispatch: first MSI line 24 vector 96 in_use 1 ep 0xffff800000281160
+[user:ahci-dma-test] AHCI DMA bytes transferred = 512
+[user:ahci-dma-test] AHCI task file status = 80
+[user:ahci-dma-test] AHCI DMA read verified GPT header = 0
+[user:ahci-dma-test] AHCI running-engine command update verified = 64
+[user:ahci-dma-test] AHCI endpoint block service registered = 8390689
+lwext4: journal recovery and startup PASS
+storage: dedicated OS data partition mounted writable at /data
+storage: VFS mount table sealed before user services
+[user:root] hello from ring 3
+echo service: got label 42 data0 c0ffee
+[user:root] reply label = 43
+[user:root] reply data0 = 12648431
+[user:root] ipc roundtrip cycles (2 syscalls + 2 ctx switches, qemu tcg) = 93698591
+[user:osapp-hello] Hello from an OS-native application
+[user:root] memobj map rc = 0
+irq_bind: line 0 (gsi 2) -> vector 48, endpoint 0xffff80000027fe70
+[user:root] irq bind rc = 0
+[user:root] irq message: line = 0
+echo service: memobj content deadbeefcafe (verified)
+[user:root] memobj ack label = 78
+[user:root] memobj unmap rc = 0
+[user:root] 2 MiB MemoryObject map/unmap PASS
+[user:root] user framebuffer capability PASS
+[user:root] bad msg ptr rc (expect -1) = 18446744073709551615
+[user:root] bad str ptr rc (expect -1) = 18446744073709551615
+[user:root] ep_call reply label = 201
+[user:root] ep_call roundtrip cycles (qemu tcg) = 2012347
+[user:irq-supervisor] driver exited; IRQ isolated, line = 0
+[user:irq-supervisor] driver thread id = 29
+[user:irq-supervisor] driver restart result = 18446744073709551615
+linux-vlc: launcher start
+MMIO: install parent=0 phys=800000000 pages=4 platform-exception=0 owner=ffff8000002966a0 group=32 thread=32
+MMIO: Device authority accepted phys=800000000
+MMIO: object created phys=800000000
+MMIO: install finished parent=0 phys=800000000 handle=1
+driver-manager: started manifest 12 (virtio-gpu-2d-x86_64)
+gpu-output: started provider manifest=12 slot=0
+gpu-render: provider count=1
+[user:virtio-gpu-2d-x86_64] virtio-gpu: features low = 805306371
+[user:virtio-gpu-2d-x86_64] virtio-gpu: features high = 259
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D capset count = 2
+[user:virtio-gpu-2d-x86_64] virtio-gpu: capset index = 0
+[user:virtio-gpu-2d-x86_64] virtio-gpu: capset id = 1
+[user:virtio-gpu-2d-x86_64] virtio-gpu: capset max version = 1
+[user:virtio-gpu-2d-x86_64] virtio-gpu: capset max size = 308
+[user:virtio-gpu-2d-x86_64] virtio-gpu: capset index = 1
+[user:virtio-gpu-2d-x86_64] virtio-gpu: capset id = 2
+[user:virtio-gpu-2d-x86_64] virtio-gpu: capset max version = 2
+[user:virtio-gpu-2d-x86_64] virtio-gpu: capset max size = 1384
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D capset blob bytes = 308
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D capset blob checksum = 1921897953
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D capset blob retained = 308
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D capset 2 blob bytes = 1384
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D capset 2 blob checksum = 815917589
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D capset 2 blob retained = 1384
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D virgl submit ready = 1
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 2D control queue ready = 0
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D query ABI selftest = 1
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D blob selftest cap = 1
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D blob selftest handler = 0
+[user:virtio-gpu-2d-x86_64] virtio-gpu: 3D capset blob selftest = 1
+app-manager: launched org.os.system.input-method instance 1 (thread 37)
+gpu-output: compositor received 1 providers
+wayland: launched persistent system compositor
+wayland: launched isolated welcome client (no display/input authority)
+wayland: persistent compositor owns framebuffer; skipping display demos
+root task completed its IPC round-trip
+M4-OK
+preemption ok: a 137091 -> 244815, b 39448 -> 44682
+M5-OK
+M6-OK
+driver-manager: started manifest 1 (uart-echo)
+m7 wait: ticks=598 svc state=2 on_cpu=0 wp=0 cpu0[cur=spinner-b rip=0 state=1 sf=- sw=463 sc=463 t=598 sys=user[user:uart-echo] uart driver: starting (ring 3)
+] cpu1[cur=idle rip=0 state=1 sf=- sw=241 sc=241 t=560 sys=user] cpu2[cur=uart-echo rip=400000 state=1 sf=- sw=254 sc=254 t=546 sys=user] cpu3[cur=ahci-dma-test rip=400000 state=1 sf=- sw=239 sc=239 t=568 sys=user] cpu4[cur=idle rip=0 state=1 sf=- sw=250 sc=250 t=566 sys=userirq_bind: line 3 (gsi 3) -> vector 51, endpoint 0xffff800000280b10
+] cpu5[cur=idle rip=0 state=1 sf=- sw=277 sc=277 t=564[user:uart-echo] uart driver: irq bind rc = 0
+ sys=user] cpu6[cur=idle rip=0 state=1 sf=- sw=456 sc=456 t=558 sys=user] cpu7[cur=boot rip=0 state=1 sf=- sw=376 sc=376 t=559 sys=user][user:uart-echo] uart driver: lsr after tx = 97
+
+[user:uart-echo] uart driver: irq message, line = 3
+[user:uart-echo] uart driver: lsr = 97
+[user:uart-echo] uart driver: received byte = 90
+[user:uart-echo] uart driver: irq ack rc = 0
+echo service: uart driver reported success
+[user:irq-supervisor] driver exited; IRQ isolated, line = 3
+[user:irq-supervisor] driver thread id = 41
+M7-OK
+M8-OK
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+[user:uart-echo] uart driver: starting (ring 3)
+[user:irq-supervisor] driver restart result = 0
+irq_bind: line 3 (gsi 3) -> vector 51, endpoint 0xffff800000280b10
+[user:uart-echo] uart driver: irq bind rc = 0
+[user:uart-echo] uart driver: lsr after tx = 97
+[user:uart-echo] uart driver: irq message, line = 3
+[user:uart-echo] uart driver: lsr = 97
+[user:uart-echo] uart driver: received byte = 90
+[user:uart-echo] uart driver: irq ack rc = 0
+linux-vlc: env HOME=/data/users/vlc
+linux-vlc: env USER=vlc
+linux-vlc: env LOGNAME=vlc
+linux-vlc: env TMPDIR=/tmp
+linux-vlc: env XDG_CONFIG_HOME=/data/users/vlc/config
+linux-vlc: env XDG_CACHE_HOME=/data/users/vlc/cache
+linux-vlc: env XDG_DATA_HOME=/data/users/vlc/share
+linux-vlc: env XDG_RUNTIME_DIR=/data/users/vlc/run
+linux-vlc: env XDG_DATA_DIRS=/data/vlc/usr/share:/data/blender/share
+linux-vlc: env PATH=/data/vlc/usr/bin:/data/blender/bin:/usr/bin:/bin
+linux-vlc: env LANG=C.UTF-8
+linux-vlc: env LC_ALL=C.UTF-8
+linux-vlc: env LOCPATH=/data/locale
+linux-vlc: env LD_LIBRARY_PATH=/data/vlc/usr/lib/x86_64-linux-gnu:/data/vlc/usr/lib/x86_64-linux-gnu/vlc:/data/vlc/usr/lib/x86_64-linux-gnu/pulseaudio:/data/vlc/usr/lib:/data/blender/lib
+linux-vlc: env LD_PRELOAD=/data/vlc/libvlc-nonroot.so
+linux-vlc: env VLC_PLUGIN_PATH=/data/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins
+linux-vlc: env VLC_DATA_PATH=/data/vlc/usr/share/vlc
+linux-vlc: env MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
+linux-vlc: env LIBGL_DRIVERS_PATH=/data/blender/lib/dri
+linux-vlc: env GBM_BACKENDS_PATH=/data/blender/lib/gbm
+linux-vlc: env __EGL_VENDOR_LIBRARY_FILENAMES=/data/blender/egl_vendor.json
+linux-vlc: env EGL_VENDOR_LIBRARY_FILENAMES=/data/blender/egl_vendor.json
+linux-vlc: env FONTCONFIG_FILE=/data/fonts/fonts.conf
+linux-vlc: env FONTCONFIG_PATH=/data/fonts
+linux-vlc: env XKB_CONFIG_ROOT=/data/blender/share/xkb
+linux-vlc: env XKB_DEFAULT_LAYOUT=us
+smp ok: spinners ran on 7 cpus (mask fd)
+smp migration PASS: 16 switches
+smp pinned progress PASS: 8 CPUs, shared increments=4857672
+M9-OK
+linux-vlc: preflight PASS
+Installed application catalog generation=1 count=0
+Desktop shortcuts restored generation=2
+Desktop files refreshed volume=1 count=0
+linux-vlc: sigtimedwait PASS
+linux-vlc: probe-wav PASS bytes=22094 path=/data/users/vlc/tmp/vlc-probe.wav
+DWM window theme default: win11
+DWM window mode default: light
+Wayland compositor service: starting
+Wayland compositor service: GPU output endpoint waiting for display (1280x800)
+Wayland compositor service: display present ready
+Wayland server thread: initializing
+Wayland linux-dmabuf v4 device=57984
+Wayland server: seat initialized
+Wayland desktop frame presented
+Wayland compositor service ready at /os-wayland-0 width=1280 height=800 pointer_x=0 pointer_y=0
+Wayland server: entering display event loop
+Wayland server: seat bound v1
+Wayland server: seat bound v1
+Wayland firmware damage present PASS
+Wayland Dock windows ready: count=1 focused=0 pointer_x=0 pointer_y=0 width=1280 height=800
+Welcome text-input v3 focus entered
+Welcome text-input v3 client ready
+Welcome: desktop catalog returned 11 entries
+Wayland welcome: separate client connected; type to check the keyboard or click the panel
+Wayland input method service activated
+e1000: DHCP lease 10.0.2.15
+linux mprotect: address=10022e000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=100834000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10080e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100753000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10071e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1006f3000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=1005b1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100598000 bytes=45056 prot=1 regions=1 result=0
+linux mprotect: address=1004c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100470000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100385000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10034a000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=10002c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100004000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1008b0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1008c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1008c8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c2c5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c2ba000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c28f000 bytes=24576 prot=1 regions=1 result=0
+linux mprotect: address=10c256000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c245000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c23d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c219000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c20d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103667000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1033b9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109e93000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109f75000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108d3a000 bytes=28672 prot=1 regions=1 result=0
+linux mprotect: address=109e5a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=104a04000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c1ee000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109dbf000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1048b9000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=10bfc4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c0c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c095000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=109d2a000 bytes=32768 prot=1 regions=1 result=0
+linux mprotect: address=109daf000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10be38000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=108c72000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c0e0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c048000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bfbc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf55000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1098b9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf65000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf5c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf45000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf37000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf30000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bef6000 bytes=53248 prot=1 regions=1 result=0
+linux mprotect: address=10be09000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10a0a8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10a098000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10a090000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10a080000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10a022000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108bb9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108b7a000 bytes=45056 prot=1 regions=1 result=0
+linux mprotect: address=109f82000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109f5f000 bytes=32768 prot=1 regions=1 result=0
+linux mprotect: address=109ab7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109eb6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109eb0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103c2e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109ea0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109a7e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=104b45000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=109d45000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109b62000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109b32000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=109af0000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=109abf000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109a8d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109a87000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1099b7000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=109959000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109912000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1098a1000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10984e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109834000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10975d000 bytes=376832 prot=1 regions=1 result=0
+linux mprotect: address=10929c000 bytes=40960 prot=1 regions=1 result=0
+linux mprotect: address=1091fd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10912e000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=109177000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=1090d9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1090bf000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=108f14000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108ed8000 bytes=53248 prot=1 regions=1 result=0
+linux mprotect: address=108d4c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=107262000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108c21000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108c16000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1088f7000 bytes=77824 prot=1 regions=1 result=0
+linux mprotect: address=10868b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1085ce000 bytes=65536 prot=1 regions=1 result=0
+linux mprotect: address=107556000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=107389000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1072f3000 bytes=114688 prot=1 regions=1 result=0
+linux mprotect: address=10722f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10720c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1071ed000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10705e000 bytes=40960 prot=1 regions=1 result=0
+linux mprotect: address=106990000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=106972000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=106943000 bytes=143360 prot=1 regions=1 result=0
+linux mprotect: address=106641000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1065e1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=106552000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=106508000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1064f7000 bytes=36864 prot=1 regions=1 result=0
+linux mprotect: address=106185000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=105288000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=105105000 bytes=65536 prot=1 regions=1 result=0
+linux mprotect: address=104be4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=104bc5000 bytes=36864 prot=1 regions=1 result=0
+linux mprotect: address=10339b000 bytes=36864 prot=1 regions=1 result=0
+linux mprotect: address=1047c1000 bytes=618496 prot=1 regions=1 result=0
+linux mprotect: address=1041b7000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=104014000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103ffc000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=103ae2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103c4c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103ab1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103aeb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103af2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103c86000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=103c9b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100c7f000 bytes=86016 prot=1 regions=1 result=0
+linux mprotect: address=103cbc000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=103aa4000 bytes=32768 prot=1 regions=1 result=0
+linux mprotect: address=103a06000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=103850000 bytes=65536 prot=1 regions=1 result=0
+linux mprotect: address=103974000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=1038a7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10387c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103649000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=1035f1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103582000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=103404000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=102bf1000 bytes=503808 prot=1 regions=1 result=0
+linux mprotect: address=100b52000 bytes=221184 prot=1 regions=1 result=0
+linux mprotect: address=1008cf000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c312000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c2f1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c2d8000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c319000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c327000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c330000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c336000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c33c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c346000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c351000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3ae000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c35a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3bb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3c8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3ce000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3d5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3db000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3e1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3f6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3fe000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c50c000 bytes=28672 prot=1 regions=1 result=0
+linux mprotect: address=10c406000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c539000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c525000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c53f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c60b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c5d7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c5a6000 bytes=61440 prot=1 regions=1 result=0
+linux mprotect: address=10c545000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c61b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c809000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c7a4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c78e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c781000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=10c6fa000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c67b000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c62a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c623000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c811000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c81a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c825000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c83a000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c88c000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c843000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8a5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8ce000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8bc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8b5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8ad000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c907000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8e5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c947000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c90e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c99d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9a7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9ad000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9b4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9bb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9c5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9d0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca42000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9f6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9d7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca49000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca53000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca5a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca62000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca6a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca71000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca79000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca7f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca86000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca8c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cab5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca92000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cabd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cac3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10caca000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cad1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc47000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cad7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc4f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc56000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc5e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc65000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc98000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc86000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc6f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cca0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccbb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cca6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccc1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccca000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccd0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccd6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccdc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cce2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cce8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccee000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccf7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccfd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd06000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd1f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd0c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd27000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd43000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd2e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd52000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd59000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd8b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd5f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd91000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cde5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd99000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cdee000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cdf4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cdfa000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce03000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce09000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce0f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce16000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce1f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce29000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce30000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce3a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce41000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce47000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce4e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce57000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce65000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce6b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce75000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce8f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce9e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cead000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ceb3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cebd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ceda000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cee2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cefb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf03000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf09000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf2a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf10000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf33000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf39000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf40000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf46000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfac000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf89000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf4f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfd5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfb5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfdd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfe3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfeb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cff2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cffe000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d006000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d00f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d015000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d01c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d022000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d039000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d03f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d046000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d051000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d065000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d057000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d06b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d071000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d07f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d08c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d086000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d09c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0b5000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10d0bc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0c3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0c9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0d6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0e1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0ea000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0f1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d18f000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10d22c000 bytes=53248 prot=1 regions=1 result=0
+linux mprotect: address=10d166000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=10d27f000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=10d299000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d287000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2a0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2a6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2ae000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2ba000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2c1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2c7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2d2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2da000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2e0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2e6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2ee000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2f4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2fa000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d301000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d308000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d3b8000 bytes=28672 prot=1 regions=1 result=0
+linux mprotect: address=10d3d9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d3e0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d43e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d42d000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10d3e8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d472000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d479000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d47f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d485000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d48c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d494000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4ad000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4b3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4b9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4d1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4de000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d519000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d525000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d52c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d534000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d5b2000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10d580000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d543000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f1ac000 bytes=114688 prot=1 regions=1 result=0
+linux mprotect: address=10f1f4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f115000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f076000 bytes=73728 prot=1 regions=1 result=0
+linux mprotect: address=10ed39000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ed23000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ed02000 bytes=57344 prot=1 regions=1 result=0
+linux mprotect: address=10ec87000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10ec62000 bytes=53248 prot=1 regions=1 result=0
+linux mprotect: address=10e6df000 bytes=69632 prot=1 regions=1 result=0
+linux mprotect: address=10e005000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10dfcd000 bytes=184320 prot=1 regions=1 result=0
+linux mprotect: address=10d940000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10d8c8000 bytes=118784 prot=1 regions=1 result=0
+linux mprotect: address=10f20b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f216000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f21c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f280000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10f223000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f289000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f28f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f295000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f29b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f306000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10f2cf000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10f30d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f412000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=10f327000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f421000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f428000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f431000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f437000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f43f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f449000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f453000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f459000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f45f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f46c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f472000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f478000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f484000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f48e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f494000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4af000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4b5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4c1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4d1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4ed000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4f3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4fa000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f506000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f50c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f512000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f51c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f525000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f52d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f54c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f56b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f573000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f580000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f58a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f591000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f59a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5a5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5bb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5cf000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5ac000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5d6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5dc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5e4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5ea000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5f7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5ff000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f65b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f64c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f611000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f662000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f669000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f674000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f67b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f683000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f68d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f699000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f6a2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f6aa000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f78f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f781000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10f6b2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f795000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f79b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7a1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7a9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7b5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7bb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7c8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7ce000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7d4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7db000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7e1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8d9000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10f808000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8e0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8e6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8ec000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8f2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8f8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8ff000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f906000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f90c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f915000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f91e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f93e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f944000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f94b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f952000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f958000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f965000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f97a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f980000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f987000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f98e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f994000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9a3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9b2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9bc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9da000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9e2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9ef000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9f9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9ff000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fa06000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fa11000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fa19000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fa1f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fac4000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10fa27000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fad3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fae0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10faeb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10faf1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10faf8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb02000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb08000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb0f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb31000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb38000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb3f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb4a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb52000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb5a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb60000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb67000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb71000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb79000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb97000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb80000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb9e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fba5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbab000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbb5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbcc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbd2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbd9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbe1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbe9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbf1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbf8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbfe000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc16000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc33000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc39000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc40000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc46000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc4c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc52000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc5a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc61000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc68000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc6e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc75000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc7b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc82000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc88000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc8f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc95000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11009f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fedc000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10fce9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fcbc000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10fc9c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110171000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1100a7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110195000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11018f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110177000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11019c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101a2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101b6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101bd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101cc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101c4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101d4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101e2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101da000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110205000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=1101f3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11020c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110214000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11021c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110227000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110235000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11022f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11024a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11023f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110252000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110268000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11026e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110274000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11027c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110282000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11028b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110291000 bytes=4096 prot=1 regions=1 result=0
+VLC version 3.0.20 Vetinari (3.0.20-0-g6f0d0ab126b)
+Compiled by Ubuntu buildd for noble on Ubuntu amd64 buildd (Apr  5 2024 06:21:45)
+Compiler: gcc version 13.2.0 (Ubuntu 13.2.0-23ubuntu3)
+This program comes with NO WARRANTY, to the extent permitted by law.
+You may redistribute it under the terms of the GNU General Public License;
+see the file named COPYING for details.
+Written by the VideoLAN team; see the AUTHORS file.
+linux-vlc: vlc --version exit status 0
+linux-vlc: probe-wav-child PASS
+linux mprotect: address=10022e000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=100834000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10080e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100753000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10071e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1006f3000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=1005b1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100598000 bytes=45056 prot=1 regions=1 result=0
+linux mprotect: address=1004c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100470000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100385000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10034a000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=10002c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100004000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1008b0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1008c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1008c8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c2c5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c2ba000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c28f000 bytes=24576 prot=1 regions=1 result=0
+linux mprotect: address=10c256000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c245000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c23d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c219000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c20d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103667000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1033b9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109e93000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109f75000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108d3a000 bytes=28672 prot=1 regions=1 result=0
+linux mprotect: address=109e5a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=104a04000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c1ee000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109dbf000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1048b9000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=10bfc4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c0c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c095000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=109d2a000 bytes=32768 prot=1 regions=1 result=0
+linux mprotect: address=109daf000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10be38000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=108c72000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c0e0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c048000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bfbc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf55000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1098b9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf65000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf5c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf45000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf37000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bf30000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10bef6000 bytes=53248 prot=1 regions=1 result=0
+linux mprotect: address=10be09000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10a0a8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10a098000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10a090000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10a080000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10a022000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108bb9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108b7a000 bytes=45056 prot=1 regions=1 result=0
+linux mprotect: address=109f82000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109f5f000 bytes=32768 prot=1 regions=1 result=0
+linux mprotect: address=109ab7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109eb6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109eb0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103c2e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109ea0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109a7e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=104b45000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=109d45000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109b62000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109b32000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=109af0000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=109abf000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109a8d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109a87000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1099b7000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=109959000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109912000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1098a1000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10984e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=109834000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10975d000 bytes=376832 prot=1 regions=1 result=0
+linux mprotect: address=10929c000 bytes=40960 prot=1 regions=1 result=0
+linux mprotect: address=1091fd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10912e000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=109177000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=1090d9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1090bf000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=108f14000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108ed8000 bytes=53248 prot=1 regions=1 result=0
+linux mprotect: address=108d4c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=107262000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108c21000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=108c16000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1088f7000 bytes=77824 prot=1 regions=1 result=0
+linux mprotect: address=10868b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1085ce000 bytes=65536 prot=1 regions=1 result=0
+linux mprotect: address=107556000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=107389000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1072f3000 bytes=114688 prot=1 regions=1 result=0
+linux mprotect: address=10722f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10720c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1071ed000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10705e000 bytes=40960 prot=1 regions=1 result=0
+linux mprotect: address=106990000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=106972000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=106943000 bytes=143360 prot=1 regions=1 result=0
+linux mprotect: address=106641000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1065e1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=106552000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=106508000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1064f7000 bytes=36864 prot=1 regions=1 result=0
+linux mprotect: address=106185000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=105288000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=105105000 bytes=65536 prot=1 regions=1 result=0
+linux mprotect: address=104be4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=104bc5000 bytes=36864 prot=1 regions=1 result=0
+linux mprotect: address=10339b000 bytes=36864 prot=1 regions=1 result=0
+linux mprotect: address=1047c1000 bytes=618496 prot=1 regions=1 result=0
+linux mprotect: address=1041b7000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=104014000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103ffc000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=103ae2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103c4c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103ab1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103aeb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103af2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103c86000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=103c9b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=100c7f000 bytes=86016 prot=1 regions=1 result=0
+linux mprotect: address=103cbc000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=103aa4000 bytes=32768 prot=1 regions=1 result=0
+linux mprotect: address=103a06000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=103850000 bytes=65536 prot=1 regions=1 result=0
+linux mprotect: address=103974000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=1038a7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10387c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103649000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=1035f1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=103582000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=103404000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=102bf1000 bytes=503808 prot=1 regions=1 result=0
+linux mprotect: address=100b52000 bytes=221184 prot=1 regions=1 result=0
+linux mprotect: address=1008cf000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c312000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c2f1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c2d8000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c319000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c327000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c330000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c336000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c33c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c346000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c351000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3ae000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c35a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3bb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3c8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3ce000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3d5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3db000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3e1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3f6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c3fe000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c50c000 bytes=28672 prot=1 regions=1 result=0
+linux mprotect: address=10c406000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c539000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c525000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c53f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c60b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c5d7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c5a6000 bytes=61440 prot=1 regions=1 result=0
+linux mprotect: address=10c545000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c61b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c809000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c7a4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c78e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c781000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=10c6fa000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c67b000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c62a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c623000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c811000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c81a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c825000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c83a000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c88c000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10c843000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8a5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8ce000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8bc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8b5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8ad000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c907000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c8e5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c947000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c90e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c99d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9a7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9ad000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9b4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9bb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9c5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9d0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca42000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9f6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10c9d7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca49000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca53000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca5a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca62000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca6a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca71000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca79000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca7f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca86000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca8c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cab5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ca92000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cabd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cac3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10caca000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cad1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc47000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cad7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc4f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc56000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc5e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc65000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc98000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc86000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cc6f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cca0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccbb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cca6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccc1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccca000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccd0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccd6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccdc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cce2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cce8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccee000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccf7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ccfd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd06000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd1f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd0c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd27000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd43000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd2e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd52000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd59000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd8b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd5f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd91000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cde5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cd99000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cdee000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cdf4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cdfa000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce03000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce09000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce0f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce16000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce1f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce29000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce30000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce3a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce41000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce47000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce4e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce57000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce65000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce6b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce75000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce8f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ce9e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cead000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ceb3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cebd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ceda000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cee2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cefb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf03000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf09000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf2a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf10000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf33000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf39000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf40000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf46000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfac000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf89000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cf4f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfd5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfb5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfdd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfe3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cfeb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cff2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10cffe000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d006000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d00f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d015000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d01c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d022000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d039000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d03f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d046000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d051000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d065000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d057000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d06b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d071000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d07f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d08c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d086000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d09c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0b5000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10d0bc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0c3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0c9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0d6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0e1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0ea000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d0f1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d18f000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10d22c000 bytes=53248 prot=1 regions=1 result=0
+linux mprotect: address=10d166000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=10d27f000 bytes=12288 prot=1 regions=1 result=0
+linux mprotect: address=10d299000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d287000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2a0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2a6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2ae000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2ba000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2c1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2c7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2d2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2da000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2e0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2e6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2ee000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2f4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d2fa000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d301000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d308000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d3b8000 bytes=28672 prot=1 regions=1 result=0
+linux mprotect: address=10d3d9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d3e0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d43e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d42d000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10d3e8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d472000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d479000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d47f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d485000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d48c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d494000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4ad000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4b3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4b9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4d1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d4de000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d519000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d525000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d52c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d534000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d5b2000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10d580000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10d543000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f1ac000 bytes=114688 prot=1 regions=1 result=0
+linux mprotect: address=10f1f4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f115000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f076000 bytes=73728 prot=1 regions=1 result=0
+linux mprotect: address=10ed39000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ed23000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10ed02000 bytes=57344 prot=1 regions=1 result=0
+linux mprotect: address=10ec87000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10ec62000 bytes=53248 prot=1 regions=1 result=0
+linux mprotect: address=10e6df000 bytes=69632 prot=1 regions=1 result=0
+linux mprotect: address=10e005000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10dfcd000 bytes=184320 prot=1 regions=1 result=0
+linux mprotect: address=10d940000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10d8c8000 bytes=118784 prot=1 regions=1 result=0
+linux mprotect: address=10f20b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f216000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f21c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f280000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10f223000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f289000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f28f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f295000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f29b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f306000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10f2cf000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10f30d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f412000 bytes=20480 prot=1 regions=1 result=0
+linux mprotect: address=10f327000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f421000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f428000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f431000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f437000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f43f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f449000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f453000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f459000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f45f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f46c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f472000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f478000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f484000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f48e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f494000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4af000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4b5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4c1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4d1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4ed000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4f3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f4fa000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f506000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f50c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f512000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f51c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f525000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f52d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f54c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f56b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f573000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f580000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f58a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f591000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f59a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5a5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5bb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5cf000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5ac000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5d6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5dc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5e4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5ea000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5f7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f5ff000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f65b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f64c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f611000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f662000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f669000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f674000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f67b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f683000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f68d000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f699000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f6a2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f6aa000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f78f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f781000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10f6b2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f795000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f79b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7a1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7a9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7b5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7bb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7c2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7c8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7ce000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7d4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7db000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f7e1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8d9000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10f808000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8e0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8e6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8ec000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8f2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8f8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f8ff000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f906000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f90c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f915000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f91e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f93e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f944000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f94b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f952000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f958000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f965000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f97a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f980000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f987000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f98e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f994000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9a3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9b2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9bc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9da000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9e2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9ef000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9f9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10f9ff000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fa06000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fa11000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fa19000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fa1f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fac4000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10fa27000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fad3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fae0000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10faeb000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10faf1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10faf8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb02000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb08000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb0f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb31000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb38000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb3f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb4a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb52000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb5a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb60000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb67000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb71000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb79000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb97000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb80000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fb9e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fba5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbab000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbb5000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbcc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbd2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbd9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbe1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbe9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbf1000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbf8000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fbfe000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc16000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc33000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc39000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc40000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc46000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc4c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc52000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc5a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc61000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc68000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc6e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc75000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc7b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc82000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc88000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc8f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fc95000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11009f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fedc000 bytes=16384 prot=1 regions=1 result=0
+linux mprotect: address=10fce9000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=10fcbc000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=10fc9c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110171000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1100a7000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110195000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11018f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110177000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11019c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101a2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101b6000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101bd000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101cc000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101c4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101d4000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101e2000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=1101da000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110205000 bytes=8192 prot=1 regions=1 result=0
+linux mprotect: address=1101f3000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11020c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110214000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11021c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110227000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110235000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11022f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11024a000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11023f000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110252000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110268000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11026e000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110274000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11027c000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110282000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=11028b000 bytes=4096 prot=1 regions=1 result=0
+linux mprotect: address=110291000 bytes=4096 prot=1 regions=1 result=0
+linux-vlc: headless WAV playback exit status 0
+linux-vlc: playback opened PASS
+linux-vlc: playback demux PASS
+linux-vlc: playback eof PASS
+linux-vlc: playback playlist-end PASS
+linux-vlc: noaudio decoder-present no
+linux-vlc: noaudio audio-out-dummy-present yes
+linux-vlc: vlc-noaudio PASS
+linux x86-64 write/exit syscall slice completed
+M10 driver isolation active

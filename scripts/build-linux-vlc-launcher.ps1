@@ -1,7 +1,10 @@
 param(
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
     [switch]$VersionOnly,
-    [switch]$Modules
+    [switch]$Modules,
+    [switch]$NoAudio,
+    [ValidateSet('avcodec', 'no-stretch', 'aout-file', 'resampler-ugly', 'clock-sync0')]
+    [string]$AudioDiag
 )
 
 # Build the static glibc x86-64 Linux launcher used as the OS boot module
@@ -10,8 +13,10 @@ param(
 # not modify the official VLC package tree; the launcher runs the unmodified
 # Ubuntu 24.04 vlc 3.0.20 binaries from /data/vlc.
 
-if ($VersionOnly -and $Modules) {
-    throw 'Choose only one of -VersionOnly or -Modules.'
+if (($VersionOnly -and $Modules) -or ($VersionOnly -and $NoAudio) -or
+    ($Modules -and $NoAudio) -or
+    ($AudioDiag -and ($VersionOnly -or $Modules -or $NoAudio))) {
+    throw 'Choose only one of -VersionOnly, -Modules, -NoAudio, or -AudioDiag.'
 }
 
 $ErrorActionPreference = 'Stop'
@@ -46,7 +51,7 @@ foreach ($relative in $required) {
 }
 
 $source = Join-Path $root 'tests/linux_vlc_launcher.c'
-$stem = if ($VersionOnly) { 'vlc-version' } elseif ($Modules) { 'vlc-modules' } else { 'vlc' }
+$stem = if ($VersionOnly) { 'vlc-version' } elseif ($Modules) { 'vlc-modules' } elseif ($NoAudio) { 'vlc-noaudio' } elseif ($AudioDiag) { "vlc-audiodiag-$AudioDiag" } else { 'vlc' }
 $image = Join-Path $output "$stem-launcher.elf"
 $log = Join-Path $output "$stem-launcher-build.log"
 $compileArguments = @(
@@ -55,6 +60,17 @@ $compileArguments = @(
 )
 if ($VersionOnly) { $compileArguments += '-DVLC_VERSION_ONLY=1' }
 if ($Modules) { $compileArguments += '-DVLC_MODULE_PROBE=1' }
+if ($NoAudio) { $compileArguments += '-DVLC_NO_AUDIO_DIAG=1' }
+if ($AudioDiag) {
+    $compileArguments += '-DVLC_AUDIO_DIAG=1'
+    switch ($AudioDiag) {
+        'avcodec' { $compileArguments += '-DVLC_AUDIO_DIAG_AVCODEC=1' }
+        'no-stretch' { $compileArguments += '-DVLC_AUDIO_DIAG_NO_STRETCH=1' }
+        'aout-file' { $compileArguments += '-DVLC_AUDIO_DIAG_AOUT_FILE=1' }
+        'resampler-ugly' { $compileArguments += '-DVLC_AUDIO_DIAG_RESAMPLER_UGLY=1' }
+        'clock-sync0' { $compileArguments += '-DVLC_AUDIO_DIAG_CLOCK_SYNC0=1' }
+    }
+}
 $compileArguments += @('-o', $image, $source, '-fuse-ld=lld')
 $oldPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
@@ -122,6 +138,10 @@ $mode = if ($VersionOnly) {
     'vlc --version preflight'
 } elseif ($Modules) {
     'vlc --list module probe (gl, egl_wl, wl_shm, pulse, alsa, avcodec, wav, dummy)'
+} elseif ($NoAudio) {
+    'headless vlc --no-audio diagnostic (audio decoder/ES bypassed; input/exit path)'
+} elseif ($AudioDiag) {
+    "headless vlc audio-path diagnostic: $AudioDiag"
 } else {
     'headless vlc --version and dummy-WAV playback with /data probe log'
 }
@@ -129,8 +149,21 @@ $expected = if ($VersionOnly) {
     'Expected markers: VLC version 3.0.20 Vetinari, linux-vlc: vlc-version PASS'
 } elseif ($Modules) {
     'Expected markers: module gl/egl_wl/wl_shm/pulse/alsa/avcodec/wav/dummy PASS, linux-vlc: vlc-modules PASS'
+} elseif ($NoAudio) {
+    'Expected diagnostic markers: VLC version 3.0.20 Vetinari, sigtimedwait PASS, probe-wav PASS, probe-wav-child PASS, playback opened/demux/eof/playlist-end PASS, linux-vlc: vlc-noaudio PASS (diagnostic only, not acceptance)'
+} elseif ($AudioDiag) {
+    "Expected diagnostic markers: VLC version 3.0.20 Vetinari, sigtimedwait PASS, probe-wav PASS, probe-wav-child PASS, playback opened/demux/eof/playlist-end PASS, selected decoder/audio-output/resampler markers, linux-vlc: vlc-audiodiag PASS (diagnostic only, not acceptance); variant $AudioDiag"
 } else {
     'Expected markers: VLC version 3.0.20 Vetinari, sigtimedwait PASS, probe-wav PASS, probe-wav-child PASS, playback opened/demux/decoder/audio-out-dummy PASS, linux-vlc: vlc-probe PASS'
+}
+$headlessOutputs = if ($NoAudio) {
+    '--intf dummy --aout dummy --vout dummy --no-dbus --no-audio'
+} elseif ($AudioDiag -eq 'aout-file') {
+    '--intf dummy --aout file --vout dummy --no-dbus'
+} elseif ($AudioDiag) {
+    '--intf dummy --aout dummy --vout dummy --no-dbus'
+} else {
+    '--intf dummy --aout dummy --vout dummy --no-dbus'
 }
 $manifest = @(
     'x86-64 Linux VLC 3.0.20 launcher',
@@ -141,7 +174,7 @@ $manifest = @(
     'Boot module: linux:smoke',
     'VLC root: /data/vlc (official Ubuntu 24.04 vlc 3.0.20-3build6 packages)',
     "Probe: $mode",
-    'Headless outputs: --intf dummy --aout dummy --vout dummy --no-dbus',
+    "Headless outputs: $headlessOutputs",
     'Temporary uid workaround: LD_PRELOAD=/data/vlc/libvlc-nonroot.so',
     'GPU context created: false (headless probe only)',
     $expected
