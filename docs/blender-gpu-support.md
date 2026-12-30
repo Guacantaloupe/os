@@ -166,8 +166,20 @@ Reference:
    core-4.3 WGL context (x86-64 and i386) under host WSL2/Weston with Mesa
    llvmpipe, and the official Windows Blender 5.2.6 archive is staged in a
    dedicated 8 GiB volume whose launchers also print `Blender 5.2.6 LTS` on the
-   host. **No OS Wine OpenGL run and no Windows Blender window/GPU run exist**
-   (see [wine-graphics.md](targets/wine-graphics.md) and
+   host. A QEMU run with the fixed AHCI LBA48 driver mounted `/data` and
+   started the x86_64 Wine probe. Later WSL display tests showed `egl-headless`
+   fails with no DRM render node and `-display none` cannot provide OpenGL for
+   `virtio-gpu-gl-pci`; a GTK retry booted with `3D virgl submit ready = 1` and
+   the alternate `/root/virgl-ubo` `libvirglrenderer` mapped, but still had no
+   GL marker at 900 s. The same host GtkGLArea/`eglMakeCurrent` warnings occur
+   in the known-passing Linux Blender GL 4.3 run, so they are not evidence of
+   guest virgl failure. A WINEDEBUG diagnostic run loaded 51 modules (last
+   `imm32.dll`) before serial went quiet; QMP CPU samples then found a
+   user-mode spin at `0x40023be0`/`0x40023bef`, matching the `wineserver`
+   executable's `cancel_terminating_thread_asyncs` loop. The immediate blocker
+   is this probable wineserver async-list spin, not host GL. **No successful OS
+   Wine OpenGL run and no Windows Blender window/GPU run exist** (see
+   [wine-graphics.md](targets/wine-graphics.md) and
    [windows-blender-volume.md](targets/windows-blender-volume.md)).
    SteamSetup is not a support claim either.
 8. **No real vendor GPU drivers.** The VirtIO-GPU path is a virtualized target.
@@ -304,11 +316,24 @@ Reference:
   overlay, the OS-source glibc Mesa runtime and both static Linux launchers.
   Host-only runs of those launchers report `WINE_GL_PROBE PASS` (`GL43=1`) and
   `Blender 5.2.6 LTS` / `WINE_BLENDER_MIN PASS`; the archive URL, size and
-  SHA-256 are pinned in the volume manifest. The OS still needs the glibc Mesa
-  EGL/vendor environment (set by the launcher), a clean full-profile package, a
-  virgl GL 4.3-capable host, and the actual QEMU run. See
-  [wine-graphics.md](targets/wine-graphics.md) and
-  [windows-blender-volume.md](targets/windows-blender-volume.md).
+  SHA-256 are pinned in the volume manifest. The first OS QEMU run exposed an
+  AHCI LBA48 HOB-register bug that prevented the 8 GiB volume from mounting;
+  the fix in `kernel/user/ahci_dma_test.c` let the second run mount `/data` and
+  start the Wine probe, but the probe stalled and timed out with no marker.
+  The host-GL-fixed GTK retry booted in the OS with guest virgl ready and the
+  alternate host `libvirglrenderer` mapped, but still produced no GL marker in
+  900 s. The subsequent WINEDEBUG diagnostic loaded 51 modules (last
+  `imm32.dll`) and then went silent; QMP samples showed a user-mode spin at
+  `0x40023be0`/`0x40023bef`, matching `wineserver`'s
+  `cancel_terminating_thread_asyncs` loop. The immediate blocker is therefore
+  the wineserver async-list spin (the GL probe is never reached), not host GL.
+  The diagnostic launcher's first sampling build produced no syscall-500
+  markers; a counter/usleep-sampled rebuild is staged. The OS still needs a
+  clean full-profile package, the glibc Mesa EGL/vendor environment (set by
+  the launcher) and a virgl GL 4.3-capable host. See
+  [wine-graphics.md](targets/wine-graphics.md),
+  [windows-blender-volume.md](targets/windows-blender-volume.md) and
+  [windows-blender-wine-diagnostics.md](targets/windows-blender-wine-diagnostics.md).
 
 ### B5 - Cycles GPU and real hardware
 

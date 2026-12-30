@@ -1,0 +1,238 @@
+# Windows Blender / Wine diagnostic launcher and guest sampling
+
+Status: **prepared and then exercised on 2026-12-30** (QEMU logs in
+`build/windows-blender-gl-qemu-20261230T012420Z/`). The normal GL retry with
+`GALLIUM_DRIVER=d3d12` still produced no marker in 900 s; the v1 diagnostic
+launcher then loaded 51 modules (last `imm32.dll`) before serial went quiet.
+QMP CPU samples found a user-mode spin at `0x40023be0`/`0x40023bef`, matching
+`wineserver`'s `cancel_terminating_thread_asyncs` loop. The v1 launcher's
+syscall-500 markers did not appear; the v2 build below replaces its
+time()-based wait with a sleep counter plus `usleep` and is ready for a rerun.
+See [windows-blender-volume.md](windows-blender-volume.md) and
+[the 2026-12-30 evidence](../evidence/wine-wayland-gui/20261229-windows-blender-gl-diagnostic.md).
+
+## Artifacts
+
+- Diagnostic launcher source:
+  [linux_wine_gl_launcher_diag.c](<../../tests/linux_wine_gl_launcher_diag.c>);
+  builder:
+  [build-linux-wine-gl-diag-launcher.ps1](<../../scripts/build-linux-wine-gl-diag-launcher.ps1>).
+- Diagnostic launcher ELF (v1, used in the 2026-12-30 run):
+  `build/x86-wine-gl-diag-launcher/wine-gl-launcher-diag.elf`
+  SHA-256 `cddf0af3d7da7e8cf41e8c4a0f2498c180eaa4ca86b6ee35c78eccaa8eef3958`.
+  Its syscall-500 sampling did not fire.
+- Diagnostic launcher ELF (v2, counter/usleep sampling):
+  `build/x86-wine-gl-diag-launcher-v2/wine-gl-launcher-diag.elf`
+  SHA-256 `deba1141259794d2378e2f0f7de5f2272775e8a98866a90297c1e9f5b775fb15`.
+- Diagnostic ESP: `build/windows-blender-gl-diag-esp` (canonical, now **v2**)
+  - based on `build/windows-blender-gl-esp-lba48` (the fixed AHCI driver is
+    included);
+  - `linux-smoke.elf` is the v2 diagnostic launcher;
+  - Limine BLAKE2b digest updated;
+  - it keeps the `build/round74-krita-esp` kernel. If the lead's newer
+    Krita-tested kernel/ESP is preferred, drop the same launcher ELF into that
+    ESP and update the Limine digest; the 500 sampler only needs the existing
+    `smp_debug_dump()` support, while 501's newer Krita-only all-thread filter
+    is not used.
+  - The v1 ESP used in the 2026-12-30 run is preserved as
+    `build/windows-blender-gl-diag-esp-v1`.
+- Volume copies (now v2): `/data/tests/wine-gl-launcher-diag.elf`,
+  `/data/tests/wine-gl-diag.conf` (active),
+  `/data/tests/wine-gl-diag-*.conf` (profiles), and the empty
+  `/data/users/w3/wineprefixes/wblender-clean` directory.
+- `build/windows-blender-gl-esp-lba48` remains the normal GL ESP with the
+  original `wine-gl-launcher.elf`; it is still the first retry artifact.
+
+The diagnostic launcher keeps the normal final markers
+`linux-wine-gl: WINE_GL_PROBE PASS` / `FAILED` and `GL43=...` so the existing
+supervisor (`scripts/run-windows-blender-gl-qemu.sh`, owned by the lead) can
+stop at the result. It does not replace or modify that runner.
+
+## Configurable WINEDEBUG and prefix
+
+The launcher reads `/data/tests/wine-gl-diag.conf` at each boot. Supported
+lines (one per line, `#` comments allowed):
+
+```text
+LABEL=prewarmed-loader
+PREFIX=/data/users/w3/wineprefixes/wblender
+WINEDEBUG=+loaddll,err+all
+SAMPLE_SECONDS=30
+SAMPLE_WINEBOOT=1
+```
+
+`PREFIX` selects the Wine prefix. The volume contains two:
+
+- `/data/users/w3/wineprefixes/wblender` — host-prewarmed, used by the two
+  previous OS runs; `system.reg` exists so the launcher skips wineboot.
+- `/data/users/w3/wineprefixes/wblender-clean` — empty, mode 0700. The
+  diagnostic launcher runs `wineboot --init` there (and samples wineboot when
+  `SAMPLE_WINEBOOT=1`).
+
+Staged profiles (`config/wine-gl-diag-*.conf`, copied into
+`/data/tests/wine-gl-diag-*.conf`):
+
+| Profile | Prefix | WINEDEBUG |
+| --- | --- | --- |
+| `prewarmed-loader` | prewarmed | `+loaddll,err+all` |
+| `prewarmed-module` | prewarmed | `+module,+loaddll,err+all` |
+| `prewarmed-wayland` | prewarmed | `+wayland,+driver,err+all` |
+| `prewarmed-server` | prewarmed | `+server,+sync,+process,err+all` |
+| `prewarmed-sampler` | prewarmed | `-all` (500 samples only) |
+| `clean-loader` | clean | `+loaddll,err+all` |
+| `clean-module` | clean | `+module,+loaddll,err+all` |
+| `clean-wayland` | clean | `+wayland,+driver,err+all` |
+| `clean-server` | clean | `+server,+sync,+process,err+all` |
+| `clean-sampler` | clean | `-all` (500 samples only) |
+
+The active config is currently `prewarmed-loader` (the first diagnostic should
+reproduce the previous stall, not change the prefix). Select another profile
+without rebuilding, using the host-side helper (it mounts the separate
+Windows-Blender volume only; it refuses if that image is attached or used by a
+QEMU):
+
+```bash
+scripts/select-windows-blender-diag-profile.sh \
+  --image /root/windows-blender-data-gpt.img \
+  --profile prewarmed-loader
+```
+
+`--list` prints all profiles. Booleans/seconds: `SAMPLE_SECONDS=0` disables
+sampling; values above 600 are clamped to 600 in the launcher.
+
+## Sampling used by the diagnostic launcher
+
+While waiting for the `wineboot` child (if the prefix is clean) and the
+`wine_gl` probe child, the launcher polls with `waitpid(WNOHANG)` and every
+`SAMPLE_SECONDS` prints a marker and invokes debug syscall **500**
+(`smp_debug_dump()`). The serial log therefore contains:
+
+```text
+linux-wine-gl-diag: sample-begin label=x86_64 WGL/OpenGL probe pid=... elapsed=... sample=1
+ cpu0[cur=... rip=... state=... ... sys=N sysage=...]
+ ...
+linux-wine-gl-diag: sample-end ...
+```
+
+This sees the task currently running on each CPU, its user RIP and any in-flight
+Linux syscall number/age. It is useful for the observed CPU-active stall. It
+does **not** see a Wine thread that is asleep/blocked and therefore not the
+current task on any CPU.
+
+The v1 launcher (used in the 2026-12-30 run) based the sample interval on
+`time(NULL)` and `sleep(1)`; no `sample-begin` marker appeared even after 15
+minutes of probe time. Its serial log is preserved. The v2 launcher instead
+counts one-second `usleep(1000000U)` iterations and samples after a fixed
+counter reaches `SAMPLE_SECONDS`; it is built and staged but has not yet been
+run under QEMU.
+
+### Debug syscall 501 evaluation
+
+Syscall 501 (`sched_debug_threads()`) is **not directly reusable for Wine**:
+its filter is hard-coded in `sched_debug_path_contains()` to
+`"/data/krita/"` against the Linux process exec path. Wine processes/threads
+would be filtered out. The 501 path is also currently being used by the Krita
+gdb run, so this slice deliberately leaves it untouched.
+
+If the 500 samples show that the Wine process is blocked (no Wine thread is
+current on a CPU), the next kernel-side step should be a Wine-specific
+all-thread dump: either a new debug syscall (for example 502) that calls a
+`/data/system/wine/` filter (or a thread-name filter), or make the filter an
+argument to a new entry point while keeping 501's Krita behavior unchanged.
+That requires a kernel rebuild and a new ESP; it was not done here.
+
+## Run results (2026-12-30)
+
+- `--display egl-headless` failed before boot with no DRM render node;
+  `--display none` failed with `virtio-gpu-gl-pci: opengl is not available`.
+  Neither no-window mode can run the virtio-gpu-gl device in this WSL host.
+- The normal GTK retry with `GALLIUM_DRIVER=d3d12` booted (`3D virgl submit
+  ready = 1`), started the Wine probe, and had no marker at 900 s; the late
+  host maps showed the alternate `/root/virgl-ubo` libvirglrenderer. Host
+  GtkGLArea/`eglMakeCurrent` warnings are not evidence (the known-passing
+  Linux Blender GL 4.3 run has them).
+- The v1 diagnostic run loaded 51 modules (last `imm32.dll`; processes included
+  `wineboot.exe`, `winemenubuilder.exe`, `winedevice.exe`, `ntoskrnl.exe`) and
+  then produced no new serial for more than 10 minutes while QEMU stayed near
+  120% CPU. QMP `info registers -a` samples showed one vCPU in user mode at
+  `0x40023be0`/`0x40023bef` and the others mostly idle. That offset matches
+  `wineserver`'s `cancel_terminating_thread_asyncs` loop, i.e. a probable
+  **wineserver async-list spin**; the GL probe is never reached. The run was
+  stopped at 20:45 after the lead's 10-minute no-output rule (the supervisor
+  had been paused at 20:37 to extend the original 900 s timeout); it reported
+  `TIMEOUT`.
+- No syscall-500 markers appeared in the v1 run. The v2 launcher and canonical
+  `build/windows-blender-gl-diag-esp` are staged, but the v2 run has not
+  happened yet.
+
+Logs and QMP samples are in
+`build/windows-blender-gl-qemu-20261230T012420Z/`; the full run summary is in
+[the diagnostic evidence](../evidence/wine-wayland-gui/20261229-windows-blender-gl-diagnostic.md).
+
+## Recommended QEMU order after the 2026-12-30 runs
+
+QEMU is free again; Krita is on standby. Steps 1 and 2 below were already
+executed on 2026-12-30 and are kept as history. The next run should use the v2
+diagnostic ESP and a monitored supervisor; do not retry `egl-headless` or
+`none`.
+
+1. **Normal GL retry with host GL fixed (done, TIMEOUT).** Use the existing
+   normal ESP and the lead's repaired runner:
+
+   ```bash
+   scripts/run-windows-blender-gl-qemu.sh \
+     --esp build/windows-blender-gl-esp-lba48 \
+     --image /root/windows-blender-data-gpt.img \
+     --timeout 1800 --display gtk --smp 8 --mem 4096
+   ```
+
+   The runner now exports `GALLIUM_DRIVER=d3d12` by default and captures the
+   QEMU process maps again after GPU initialization; verify
+   `virgl-host-maps-after-gpu.txt` contains
+   `/root/virgl-ubo/.../libvirglrenderer.so.1.8.8`. If the probe reports
+   `WINE_GL_PROBE PASS`/`GL43=1`, stop; only then consider the Blender
+   `--version` minimum start.
+
+2. **Diagnostic GL run (v1 done; use v2).** The v1 diagnostic run produced no
+   500 markers and is preserved. Run the canonical `build/windows-blender-gl-diag-esp`
+   (now v2) with the same runner:
+
+   ```bash
+   scripts/run-windows-blender-gl-qemu.sh \
+     --esp build/windows-blender-gl-diag-esp \
+     --image /root/windows-blender-data-gpt.img \
+     --timeout 3600 --display gtk --smp 8 --mem 4096
+   ```
+
+   The active config is `prewarmed-loader`. Read the last
+   `linux-wine-gl-diag: sample-begin`/`sample-end` block and the last WINEDEBUG
+   lines before the stall. The lead's rule for loader progress applies: if new
+   `Loaded L"` or other serial lines keep appearing, let it run (up to 60 min);
+   stop only after about 10 minutes with no new output/DLL, or at a host
+   failure. The runner's fixed timeout is a maximum; monitor it rather than
+   treating a fixed 900 s cutoff as a stall.
+
+3. **Narrow/verbose loader.** If `+loaddll` names the last loaded DLL but not
+   the blocking point, switch to `prewarmed-module` (more serial volume) and
+   rerun. If the loader completes and the last lines are Wayland or server
+   protocol, switch to `prewarmed-wayland` or `prewarmed-server`. Keep
+   `SAMPLE_SECONDS` at 30 unless the serial log is too large.
+
+4. **Prefix control.** After a prewarmed diagnostic, switch to the matching
+   `clean-*` profile. The launcher will populate `wblender-clean` with
+   `wineboot --init`; `SAMPLE_WINEBOOT=1` samples that phase too. This isolates
+   host-prewarmed prefix state from the OS Wine startup path. A clean run is
+   slower and may itself expose the known slow wineboot path; it is a control,
+   not a replacement baseline.
+
+## Serial volume
+
+The `+module` profile is very verbose; `+server`/`+process` can also produce
+large serial output. The active profile uses only `+loaddll,err+all` and a 30
+second sample interval. The QEMU supervisor should keep the serial file and
+QMP/QEMU logs; if a profile grows too quickly, reduce the channel set rather
+than disabling the final marker. The diagnostic launcher has no log-rate cap.
+
+The 2026-12-30 normal and v1 diagnostic runs produced no `WINE_GL_PROBE` marker,
+no GL version and no Windows Blender run. The v2 diagnostic run is still
+pending.

@@ -6,8 +6,9 @@ evidence, not an OS, GPU-window or Windows Blender acceptance result.
 ## Volume
 
 - `/root/windows-blender-data-gpt.img` in the `os-w6-driver-stage` WSL distro.
-- 8,591,000,064 bytes; SHA-256 of the final image state
-  `d41406261468a58379535dc66e06bd3459e3f7d64442328536dcc5d63cb2b449`.
+- 8,591,000,064 bytes; SHA-256 after the two 2026-12-29 OS runs, the
+  2026-12-30 host-GL/diagnostic runs and v2 diagnostic staging
+  `7fc31b065cd9e77838380b599034f268a0433fcce5fa0f0d2ee755730a507c1e`.
 - 8192 MiB OS_DATA GPT partition; ext4 with 1024-byte blocks and features
   `has_journal dir_index filetype extent sparse_super large_file`.
 - The shared `/root/blender-data-gpt.img` used by Krita was not modified.
@@ -92,11 +93,12 @@ OS-source Mesa was not modified.
    `Windows Blender --version exit status 0`, and
    `linux-wine-blender: WINE_BLENDER_MIN PASS`.
 
-4. **Final state recheck.**
+4. **Final host state recheck.**
    `build/windows-blender-volume-final-check.log` reran only the GL launcher
    against the post-prewarm/post-background-attempt image and again reported
-   `WINE_GL_PROBE PASS`, `GL43=1`, `CONTEXT=core43`, llvmpipe 4.5. This is the
-   final image state whose SHA-256 is recorded above.
+   `WINE_GL_PROBE PASS`, `GL43=1`, `CONTEXT=core43`, llvmpipe 4.5. This was the
+   host-validated image state before the OS runs; the image was then mounted
+   read-write by QEMU and its post-OS-run SHA-256 is recorded at the top.
 
 These are host runs. The GL renderer is llvmpipe, not the OS virgl GPU, and the
 Blender command only prints the version; it does not create a window or a GPU
@@ -120,7 +122,15 @@ future OS run; the staging script does not yet install a launcher for it.
 
 - `build/windows-blender-gl-esp` — copy of `build/round74-krita-esp` with
   `linux-smoke.elf` replaced by the GL launcher; Limine BLAKE2b digest updated.
-- `build/windows-blender-exe-esp` — same for the Blender launcher.
+  It still contains the old AHCI driver and cannot read the 8 GiB backup GPT.
+- `build/windows-blender-gl-esp-lba48` — same ESP with the fixed AHCI driver
+  and updated Limine digest; use this one for the 8 GiB volume.
+- `build/windows-blender-exe-esp` — same as the GL ESP for the Blender launcher
+  (still has the old AHCI driver; copy the fixed driver before a 8 GiB run).
+- `build/windows-blender-gl-diag-esp` — fixed-AHCI ESP with the v2 diagnostic
+  launcher (counter/usleep syscall-500 sampling); the v1 ESP used in the
+  2026-12-30 run is preserved as `build/windows-blender-gl-diag-esp-v1`; see
+  [windows-blender-wine-diagnostics.md](../../targets/windows-blender-wine-diagnostics.md).
 - `/root/os-ovmf-wblender-vars.fd` — fresh OVMF variables copy.
 - `/root/windows-blender-data-gpt.img` — the data disk.
 
@@ -130,3 +140,44 @@ run uses the volume's own OS-source glibc Mesa/virgl stack, so the visible
 renderer must be `virgl (...)`, not llvmpipe. The virgl default is still GL
 4.2; `GL43=0` in the OS log means the Wine GL path works but Blender's GL 4.3
 requirement is still unmet.
+
+## OS runs (2026-12-29, no marker)
+
+Both OS runs used `scripts/run-windows-blender-gl-qemu.sh`, which selected the
+alternate `/root/virgl-ubo` library, started one QEMU with the 8 GiB volume and
+the GL ESP, and recorded serial/QMP/QEMU logs.
+
+- Attempt 1 (`build/windows-blender-gl-qemu-20261229T213907Z/`, old ESP):
+  the 8 GiB data disk did not mount. Serial line 293:
+  `storage: AHCI GPT is malformed or unsupported; refusing whole-disk fallback`;
+  the launcher then failed with
+  `linux-wine-gl: prefix setup failed: No such file or directory`.
+  The AHCI user driver's LBA48 FIS put LBA[31:24] in the wrong HOB register;
+  the backup GPT lies at LBA 16,779,296 (above 2^24 sectors), so the backup
+  GPT could not be read. `kernel/user/ahci_dma_test.c` `issue_ata_poll()` was
+  fixed (`fis[8]=LBA[31:24]`, `fis[9]=LBA[39:32]`, `fis[10]=LBA[47:40]`);
+  only the AHCI driver ELF was rebuilt and placed in
+  `build/windows-blender-gl-esp-lba48` with an updated Limine digest.
+- Attempt 2 (`build/windows-blender-gl-qemu-20261229T214306Z/`,
+  fixed ESP): serial line 294 confirmed
+  `storage: dedicated OS data partition mounted writable at /data`. The
+  launcher skipped wineboot and reached
+  `linux-wine-gl: running x86_64 WGL/OpenGL probe`. The serial log stopped at
+  16:55:02 local (line 402 plus kernel mprotect/mmap output); no
+  `WINE_GL_PROBE PASS`, `GL43`, `GL_VERSION` or failure marker appeared before
+  the 30-minute supervisor timeout at 17:13. QEMU stayed near 117% CPU and was
+  terminated; no marker is claimed.
+- The host QEMU stderr for both runs contains `libEGL warning: failed to get
+  driver name for fd -1`, `ZINK: failed to choose pdev`,
+  `egl: failed to create dri2 screen` and `Gdk-WARNING: eglMakeCurrent failed`.
+  The saved startup host process maps show `libgbm` but not
+  `libvirglrenderer`; whether the alternate virglrenderer was actually loaded
+  after device initialization was not verified.
+
+Next diagnostic: stop spending the slot on GL first. Use a diagnostic GL
+launcher (for example `WINEDEBUG=+module,+loaddll,+wayland,+driver,+win,err+all`)
+and/or guest thread-state sampling to locate the x86_64 Wine probe stall after
+`running x86_64 WGL/OpenGL probe`. Then fix the host GL allocation
+(`-display egl-headless`/`none` or the correct WSL Mesa D3D12 environment) and
+confirm `/root/virgl-ubo/lib/.../libvirglrenderer.so.1` is in the QEMU maps
+after the GPU device initializes.

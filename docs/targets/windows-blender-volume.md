@@ -14,8 +14,9 @@ claim.
 - WSL path: `/root/windows-blender-data-gpt.img` (in the
   `os-w6-driver-stage` distro).
 - Size: 8,591,000,064 bytes; one 8192 MiB OS_DATA GPT partition at 1 MiB.
-- SHA-256 of the final image state after the last host check:
-  `d41406261468a58379535dc66e06bd3459e3f7d64442328536dcc5d63cb2b449`.
+- SHA-256 after the two 2026-12-29 OS runs, the 2026-12-30 host-GL/
+  diagnostic runs and the v2 diagnostic launcher staging:
+  `7fc31b065cd9e77838380b599034f268a0433fcce5fa0f0d2ee755730a507c1e`.
 - Filesystem: ext4, 1024-byte blocks, feature set
   `has_journal dir_index filetype extent sparse_super large_file` (the same
   minimal feature set as the existing 4 GiB OS data images).
@@ -116,12 +117,34 @@ binding the host Mesa. It is not set in the OS image.
 
 ## QEMU next step
 
+Use the lead-maintained `scripts/run-windows-blender-gl-qemu.sh` as the
+reproducible runner; it exports `GALLIUM_DRIVER=d3d12` and captures the QEMU
+host virgl maps again after GPU initialization. The command below is the
+equivalent manual form for reference.
+
+In this WSL host, `--display egl-headless` fails immediately with
+`egl: no drm render node available`, and `--display none` fails with
+`virtio-gpu-gl-pci: opengl is not available`. Use `--display gtk` with
+`GALLIUM_DRIVER=d3d12`. The `GtkGLArea console lacks DMABUF support` /
+`eglMakeCurrent failed` warnings are **not** evidence of guest virgl failure:
+the known-passing Linux Blender GL 4.3 run has the same warnings and still
+reports GL 4.3. Check the guest's `virtio-gpu: 3D virgl submit ready = 1` line,
+the late host maps for the alternate `/root/virgl-ubo` `libvirglrenderer`, and
+the guest serial markers instead.
+
 The prepared ESPs are copies of the current Krita-tested
 `build/round74-krita-esp`, with only `/linux-smoke.elf` replaced and its
 Limine BLAKE2b module digest updated:
 
-- `build/windows-blender-gl-esp` -`wine-gl-launcher.elf`
-- `build/windows-blender-exe-esp` -`wine-blender-launcher.elf`
+- `build/windows-blender-gl-esp` - `wine-gl-launcher.elf`
+- `build/windows-blender-exe-esp` - `wine-blender-launcher.elf`
+- `build/windows-blender-gl-esp-lba48` - the GL ESP with the fixed AHCI
+  LBA48 driver; use this one for the 8 GiB volume (see the OS run below).
+- `build/windows-blender-gl-diag-esp` - the fixed-AHCI ESP with the **v2**
+  diagnostic launcher (counter/usleep syscall-500 sampling); see
+  [windows-blender-wine-diagnostics.md](windows-blender-wine-diagnostics.md).
+  The v1 diagnostic ESP used in the 2026-12-30 run is preserved as
+  `build/windows-blender-gl-diag-esp-v1`.
 
 Use the existing current kernel/compositor in those ESPs. The volume is
 self-contained for the Wine GUI/GL DSOs (the launcher sets `LD_LIBRARY_PATH`),
@@ -140,7 +163,7 @@ Run this only when the Krita QEMU is stopped; the WSL host has about 7 GiB of
 memory and both VMs request 4 GiB.
 
 ```bash
-qemu-system-x86_64 -machine q35 -cpu Westmere -m 4096 -smp 4 \
+qemu-system-x86_64 -machine q35 -cpu Westmere -m 4096 -smp 8 \
   -accel tcg,thread=multi,tb-size=1024 \
   -device intel-iommu \
   -device pcie-root-port,id=rp1,chassis=1,slot=1 \
@@ -151,7 +174,7 @@ qemu-system-x86_64 -machine q35 -cpu Westmere -m 4096 -smp 4 \
   -device ide-hd,drive=ahci-disk,bus=ahci2.0 \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -drive if=pflash,format=raw,file=/root/os-ovmf-wblender-vars.fd \
-  -drive format=raw,file=fat:rw:/mnt/c/Users/scree/Desktop/os/build/windows-blender-gl-esp \
+  -drive format=raw,file=fat:rw:/mnt/c/Users/scree/Desktop/os/build/windows-blender-gl-esp-lba48 \
   -serial file:/mnt/c/Users/scree/Desktop/os/build/windows-blender-gl-serial.log -serial null \
   -qmp unix:/tmp/os-wblender-qmp.sock,server=on,wait=off \
   -d guest_errors,cpu_reset -D /root/qemu-wblender-debug.log \
@@ -176,6 +199,120 @@ host-Mesa bind used for host validation. The OS virgl default is still GL 4.2 (s
 [blender-gpu-support.md](../blender-gpu-support.md)); a clean GL 4.3 host
 remains a separate blocker. `blender.exe --version` does not create a window,
 so this is not a Windows Blender GUI/GPU acceptance.
+
+## OS execution attempts (2026-12-29)
+
+Run logs are under `build/windows-blender-gl-qemu-20261229T213907Z/` and
+`build/windows-blender-gl-qemu-20261229T214306Z/`.
+
+**Attempt 1: 8 GiB volume, old ESP.** The OS mounted the RAM/ext4 boot volumes
+but logged:
+
+```text
+storage: AHCI GPT is malformed or unsupported; refusing whole-disk fallback
+linux-wine-gl: prefix setup failed: No such file or directory
+linux-wine-gl: WINE_GL_PROBE FAILED stage=setup
+```
+
+The 8 GiB volume's GPT is valid (primary/backup CRCs, type GUID and geometry
+were checked independently). The cause is the AHCI user driver
+`kernel/user/ahci_dma_test.c` `issue_ata_poll()`: its LBA48 FIS put LBA[31:24]
+in the wrong HOB register (`fis[8]` held bits 32-39). GPT parsing reads the
+backup GPT at LBA 16,779,296, just above 2^24 sectors (8 GiB), so the backup
+read failed and the parser rejected the disk. The fix sets the device register
+to LBA[27:24], `fis[8]` to LBA[31:24], `fis[9]` to LBA[39:32] and `fis[10]` to
+LBA[47:40]. The AHCI driver ELF was rebuilt with the same clang/lld flags and
+placed in `build/windows-blender-gl-esp-lba48` with an updated Limine digest;
+the kernel ELF was not rebuilt.
+
+**Attempt 2: 8 GiB volume, fixed ESP.** The OS then logged:
+
+```text
+storage: dedicated OS data partition mounted writable at /data
+linux-wine-gl: prefix system.reg exists; skipping wineboot --init
+linux-wine-gl: running x86_64 WGL/OpenGL probe
+```
+
+No `WINE_GL_PROBE PASS`, `GL43` or failure marker appeared before the 30-minute
+supervisor timeout. The serial log's last write was at 16:55:02 local, about 11
+minutes after the probe started; QEMU stayed at about 117% CPU with the guest
+paging footprint roughly stable until the timeout at 17:13. `WINEDEBUG=-all`
+was set by the launcher, so the serial log contains no Wine loader output, and
+the current launcher has no periodic guest thread-state output. The host QEMU
+run also logged:
+
+```text
+libEGL warning: failed to get driver name for fd -1
+MESA: error: ZINK: failed to choose pdev
+libEGL warning: egl: failed to create dri2 screen
+Gdk-WARNING: eglMakeCurrent failed
+```
+
+At the time this was read as a host GL problem. The 2026-12-30 runs below
+correct that: the same GtkGLArea/`eglMakeCurrent` warnings occur in a
+known-passing Linux Blender GL 4.3 run, so they are not evidence of guest virgl
+failure. In WSL, `egl-headless` fails with no DRM render node and `-display
+none` cannot provide OpenGL for `virtio-gpu-gl-pci`; GTK remains the only
+usable display mode. The host virgl maps were captured after GPU
+initialization in the later runs and do show the alternate
+`/root/virgl-ubo/.../libvirglrenderer.so.1.8.8`.
+
+This is a timeout, not an OS GL pass. The follow-up diagnostic run is recorded
+below and in
+[windows-blender-wine-diagnostics.md](windows-blender-wine-diagnostics.md).
+
+## Host-GL retry and diagnostic run (2026-12-30 UTC)
+
+Logs are under `build/windows-blender-gl-qemu-20261230T010833Z/` (egl-headless
+probe), `...010858Z/` (display none probe), `...010909Z/` (normal GTK retry)
+and `...012420Z/` (WINEDEBUG diagnostic). Details are also in
+[20261229-windows-blender-gl-diagnostic.md](../evidence/wine-wayland-gui/20261229-windows-blender-gl-diagnostic.md).
+
+### Display-mode probes
+
+- `--display egl-headless`: QEMU exited before boot with
+  `egl: no drm render node available` / `render node init failed`; no serial.
+- `--display none`: QEMU exited before boot with
+  `-device virtio-gpu-gl-pci,...: opengl is not available`; no serial.
+- Both no-window modes are unusable in this WSL host. GTK is the only mode
+  that provided OpenGL for the virtio-gpu-gl device.
+
+### Normal GL retry (GTK, GALLIUM_DRIVER=d3d12)
+
+The normal `build/windows-blender-gl-esp-lba48` run booted (`virtio-gpu: 3D
+virgl submit ready = 1`), mounted `/data`, skipped the prewarmed wineboot and
+started `linux-wine-gl: running x86_64 WGL/OpenGL probe`. No `WINE_GL_PROBE`
+marker appeared; the supervisor stopped it at 900 s with result `TIMEOUT`.
+The late host maps showed
+`/root/virgl-ubo/lib/x86_64-linux-gnu/libvirglrenderer.so.1.8.8`. The host
+`GtkGLArea console lacks DMABUF support` / `eglMakeCurrent failed` warnings were
+present but are not evidence of guest virgl failure (the known-passing Linux
+Blender GL 4.3 run has them). The normal run had `WINEDEBUG=-all`, so it does
+not show loader progress.
+
+### Diagnostic WINEDEBUG run (v1 launcher)
+
+The diagnostic ESP used `WINEDEBUG=+loaddll,err+all`, prewarmed prefix and
+SAMPLE_SECONDS=30. It logged 51 `loaddll:build_module` loads; the last was
+`imm32.dll`, after processes `wineboot.exe`, `winemenubuilder.exe`,
+`winedevice.exe` and `ntoskrnl.exe`. Serial then stopped at 20:35:02 local.
+No new serial or DLL appeared for more than 10 minutes while QEMU stayed at
+about 120% CPU. The 900 s supervisor was paused at 20:37 per the lead's
+extension instruction, and the QEMU was stopped manually at 20:45:16 after the
+10-minute no-output rule; the resumed supervisor then reported `TIMEOUT`.
+
+QMP `info registers -a` samples during the quiet period showed one vCPU in
+**user mode** at RIP `0x40023be0`/`0x40023bef` (migrating across CPUs) while
+the others were idle. That offset matches the `wineserver` ELF's
+`cancel_terminating_thread_asyncs` loop (`build/wine-wow64/rootfs/system/wine/11.0/bin/wineserver`
+file offset 0x23be0, base 0x400000). This is strong
+evidence of a **wineserver async-list spin**; the GL probe is never reached.
+The syscall-500 per-CPU sampling markers are absent in this run (v1 launcher
+bug; see the diagnostics document). A v2 launcher using a sleep counter and
+`usleep` is built and staged, and the canonical
+`build/windows-blender-gl-diag-esp` now contains it; the v1 ESP used here is
+preserved as `build/windows-blender-gl-diag-esp-v1`. The v2 run is still to be
+done. Final host maps at 20:44 confirm the alternate libvirglrenderer.
 
 ## Files
 

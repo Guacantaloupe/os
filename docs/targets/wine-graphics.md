@@ -14,9 +14,12 @@ path. Overlaid on the pinned package, the new probe
 `wine-gl-x86_64.exe` created a real WGL context through Weston 13 headless in
 WSL2, requested a core-profile 4.3 context, reported
 `llvmpipe (LLVM 20.1.2, 256 bits)` / `4.5 (Core Profile) Mesa 25.2.8` and
-exited 0. This is host-only evidence. **No QEMU was started, no Wine or
-Blender process has been observed under the OS, and Windows Blender is not
-supported yet.** The regular full-profile build is
+exited 0. This is host-only evidence. The 8 GiB Windows Blender data volume is
+now staged and has been booted twice under QEMU: after fixing the AHCI LBA48
+HOB mapping, `/data` mounted and the x86_64 Wine process started, but the GL
+probe stalled before any marker and the run timed out. **No OS Wine GL pass, no
+Windows Blender window/GPU run and no QEMU marker exist yet.** The regular
+full-profile build is
 `scripts/build-wine-wow64.sh --profile wayland-gui-gl`; the artifacts used for
 this result are the targeted overlay described below.
 
@@ -127,10 +130,24 @@ the overlay is under `build/wine-wayland-gl-overlay/`.
    OS-source glibc Mesa runtime and a host-prewarmed prefix. Two static Linux
    launchers (`wine-gl-launcher.elf`, `wine-blender-launcher.elf`) were
    host-validated: the WGL probe got a core-4.3 llvmpipe context and the
-   official `blender.exe --version` printed `Blender 5.2.6 LTS`. No OS/QEMU
-   run exists yet. See
+   official `blender.exe --version` printed `Blender 5.2.6 LTS`. The first OS
+   QEMU run exposed a fixed AHCI LBA48 bug that prevented the 8 GiB volume
+   from mounting; the second mounted `/data` and started the Wine probe but
+   stalled with no marker. A host-GL-fixed GTK retry (the WSL `egl-headless`
+   and `none` modes cannot provide DRM/OpenGL) booted with `3D virgl submit
+   ready = 1` and the alternate host `libvirglrenderer` mapped, but again had
+   no GL marker at 900 s. A WINEDEBUG diagnostic then loaded 51 modules (last
+   `imm32.dll`) before serial went quiet; QMP CPU samples found a user-mode
+   spin at `0x40023be0`/`0x40023bef`, matching `wineserver`'s
+   `cancel_terminating_thread_asyncs` loop. The immediate blocker is this
+   probable wineserver async-list spin (the GL probe is never reached), not
+   host GL. The known-passing Linux Blender GL 4.3 run has the same GtkGLArea/
+   `eglMakeCurrent` warnings, so they are not evidence of guest virgl failure.
+   See
    [windows-blender-volume.md](windows-blender-volume.md) for the volume,
-   environment, QEMU command and expected serial markers. Vulkan remains
-   disabled in this profile.
+   environment, QEMU command, logs and expected serial markers, and
+   [windows-blender-wine-diagnostics.md](windows-blender-wine-diagnostics.md)
+   for the configurable-WINEDEBUG/500-sampling diagnostic launcher, clean
+   prefix control and 501 assessment. Vulkan remains disabled in this profile.
 
 This is not a Windows Blender, Wine W3/W4, W5/W6 or SteamSetup claim.
