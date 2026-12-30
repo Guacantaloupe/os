@@ -7,11 +7,18 @@ launcher then loaded 51 modules (last `imm32.dll`) before serial went quiet.
 QMP CPU samples found a user-mode spin at `0x40023be0`/`0x40023bef`, matching
 `wineserver`'s `cancel_terminating_thread_asyncs` loop. The v1 launcher's
 syscall-500 markers did not appear; the v2 build below replaces its
-time()-based wait with a sleep counter plus `usleep` and is ready for a rerun.
+time()-based wait with a sleep counter plus `usleep` and was used in the retest.
 A v2 retest with the candidate fixed kernel (`build/isolated-x86_64-kernel/kernel.elf`,
 `build/windows-blender-gl-diag-esp-futexfix`) still stopped at the **same
 wineserver PC** after a winedevice threadpool worker retirement; the v2
-sampling did fire this time. See
+sampling did fire this time. A subsequent `prewarmed-no-winedevice` run
+**bypassed that spin** and reached the WGL probe, but `ChoosePixelFormat` now
+fails in Wine's WGL EGL init with
+`egl_init Failed to find required extension
+EGL_KHR_client_get_all_proc_addresses` (`WINE_GL_PROBE FAILED status=2
+marker=0`); see
+[the no-winedevice run](../evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md).
+See
 [the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md),
 [windows-blender-volume.md](windows-blender-volume.md) and
 [the 2026-12-30 evidence](../evidence/wine-wayland-gui/20261229-windows-blender-gl-diagnostic.md).
@@ -96,6 +103,7 @@ Staged profiles (`config/wine-gl-diag-*.conf`, copied into
 | `prewarmed-no-menubuilder` | prewarmed | `+loaddll,err+all`; disable `winemenubuilder.exe` |
 | `prewarmed-no-menubuilder-trace` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` |
 | `prewarmed-no-winedevice` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `winedevice.exe` |
+| `prewarmed-no-winedevice-wgl` | prewarmed | `+wgl,+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `winedevice.exe` |
 | `prewarmed-no-wineboot` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `wineboot.exe` |
 | `clean-loader` | clean | `+loaddll,err+all` |
 | `clean-module` | clean | `+module,+loaddll,err+all` |
@@ -207,10 +215,22 @@ That requires a kernel rebuild and a new ESP; it was not done here.
   sample-begin blocks). The run was stopped after the same-PC QMP confirmation;
   details are in
   [the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md).
+- The `prewarmed-no-winedevice` run
+  (`build/windows-blender-gl-qemu-20261230T130215Z/`) **bypassed the
+  wineserver spin**: no QMP `0x40023be0` and the WGL probe ran. It recorded 89
+  `loaddll:build_module` events (last `uxtheme.dll`), two non-fatal threadpool
+  worker retirements, and `winewayland.drv`/explorer window creation. The WGL
+  probe then failed: `wgl:egl_init Failed to find required extension
+  EGL_KHR_client_get_all_proc_addresses`, `wine opengl test FAILED at
+  choose_pixel_format`, `WINE_GL_PROBE FAILED status=2 marker=0`, no GL43. The
+  run was extended past 30 minutes because it was still progressing and stopped
+  after the GL result; details in
+  [the no-winedevice run](../evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md).
 - The active `prewarmed-no-menubuilder-trace` and the bypass profiles now add
   `+loaddll` while retaining `+threadpool,+server,+sync,err+all` and disabling
-  `winemenubuilder.exe`; `prewarmed-no-winedevice` is the single-variable next
-  test (it additionally disables `winedevice.exe`). The volume manifest's
+  `winemenubuilder.exe`; `prewarmed-no-winedevice` is the spin-bypass profile.
+  A new `prewarmed-no-winedevice-wgl` profile adds `+wgl` to print the actual
+  EGL client extension string without a new ESP. The volume manifest's
   `diag-config-active` line is synchronized again.
 
 Logs and QMP samples are in

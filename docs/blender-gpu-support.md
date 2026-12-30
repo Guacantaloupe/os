@@ -176,13 +176,19 @@ Reference:
    guest virgl failure. A WINEDEBUG diagnostic run loaded 51 modules (last
    `imm32.dll`) before serial went quiet; QMP CPU samples then found a
    user-mode spin at `0x40023be0`/`0x40023bef`, matching the `wineserver`
-   executable's `cancel_terminating_thread_asyncs` loop. The immediate blocker
-   is this probable wineserver async-list spin, not host GL. A v2 retest using
-   the candidate clock/futex/SYS_EXIT-fixed kernel and the
-   no-menubuilder profile still hit the **same wineserver PC**; the v2
-   syscall-500 sampling worked, and a winedevice threadpool worker retirement
-   preceded the spin (see
-   [the retest evidence](evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md)).
+   executable's `cancel_terminating_thread_asyncs` loop. A v2 retest using the
+   candidate clock/futex/SYS_EXIT-fixed kernel and the no-menubuilder profile
+   still hit the **same wineserver PC**; the v2 syscall-500 sampling worked,
+   and a winedevice threadpool worker retirement preceded the spin. A
+   subsequent `prewarmed-no-winedevice` run **bypassed the spin** and reached
+   the WGL probe, which now fails in Wine's WGL EGL initialization
+   (`egl_init Failed to find required extension
+   EGL_KHR_client_get_all_proc_addresses`, `wine opengl test FAILED at
+   choose_pixel_format`, `WINE_GL_PROBE FAILED status=2`, no GL43). The
+   immediate blocker is therefore WGL/EGL library selection, not the
+   wineserver spin or host GL. See
+   [the retest evidence](evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md)
+   and [the no-winedevice run](evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md).
    **No successful OS Wine OpenGL run and no Windows Blender window/GPU run
    exist** (see [wine-graphics.md](targets/wine-graphics.md) and
    [windows-blender-volume.md](targets/windows-blender-volume.md)).
@@ -330,14 +336,17 @@ Reference:
   900 s. The subsequent WINEDEBUG diagnostic loaded 51 modules (last
   `imm32.dll`) and then went silent; QMP samples showed a user-mode spin at
   `0x40023be0`/`0x40023bef`, matching `wineserver`'s
-  `cancel_terminating_thread_asyncs` loop. The immediate blocker is therefore
-  the wineserver async-list spin (the GL probe is never reached), not host GL.
-  The diagnostic launcher's first sampling build produced no syscall-500
-  markers; a counter/usleep-sampled rebuild is staged. A v2 retest with the
-  candidate clock/futex/SYS_EXIT-fixed kernel still hit the same wineserver PC
-  (QMP-confirmed) after a winedevice threadpool worker retirement. The OS still needs a
-  clean full-profile package, the glibc Mesa EGL/vendor environment (set by
-  the launcher) and a virgl GL 4.3-capable host. See
+  `cancel_terminating_thread_asyncs` loop. A v2 retest with the candidate
+  clock/futex/SYS_EXIT-fixed kernel still hit the same wineserver PC
+  (QMP-confirmed) after a winedevice worker retirement. The
+  `prewarmed-no-winedevice` profile **bypassed that spin** and got the WGL
+  probe to run; it failed in Wine's EGL init with `Failed to find required
+  extension EGL_KHR_client_get_all_proc_addresses`, `wine opengl test FAILED
+  at choose_pixel_format`, `WINE_GL_PROBE FAILED status=2`, after 89
+  `loaddll:build_module` events and no GL43. The immediate blocker is now
+  WGL/EGL library selection. The OS still needs a clean full-profile package,
+  the intended glibc GLVND/libEGL_mesa stack to be the one Wine loads, XKB data
+  for keyboard input, and a virgl GL 4.3-capable host. See
   [wine-graphics.md](targets/wine-graphics.md),
   [windows-blender-volume.md](targets/windows-blender-volume.md),
   [windows-blender-wine-diagnostics.md](targets/windows-blender-wine-diagnostics.md)

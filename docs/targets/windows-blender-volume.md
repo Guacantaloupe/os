@@ -16,9 +16,10 @@ claim.
 - Size: 8,591,000,064 bytes; one 8192 MiB OS_DATA GPT partition at 1 MiB.
 - SHA-256 after the two 2026-12-29 OS runs, the 2026-12-30 host-GL/
   diagnostic/fixed-kernel runs, v2 override staging and the current
-  `prewarmed-no-menubuilder-trace`/`+loaddll` profile staging (after the
-  profile-switch/rollback verification):
-  `754a007471f58ca750de2c546fa8ef57bef45005a87837d8e43f055d634b8267`.
+  `prewarmed-no-menubuilder-trace`/`+loaddll` profile staging, after the
+  no-winedevice run, the `prewarmed-no-winedevice-wgl` profile addition and
+  the profile-switch/rollback verification:
+  `1198732b80755ae6a1dd56024986978dbf931b43f7d4610167278451a7c79280`.
 - Filesystem: ext4, 1024-byte blocks, feature set
   `has_journal dir_index filetype extent sparse_super large_file` (the same
   minimal feature set as the existing 4 GiB OS data images).

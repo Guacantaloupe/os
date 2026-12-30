@@ -293,6 +293,14 @@ time. Full details:
 Thus the clock/futex/robust/tid/clone/execve lock fixes and the SYS_EXIT fix
 were not sufficient for this spin.
 
+The subsequent `prewarmed-no-winedevice` run bypassed the spin entirely: QMP
+showed no `0x40023be0` user-mode PC, 89 `loaddll:build_module` events loaded,
+and the WGL probe ran. It then failed in Wine's WGL EGL initialization with
+`EGL_KHR_client_get_all_proc_addresses` missing at `choose_pixel_format`.
+Thus this bypass confirms the winedevice/threadpool-worker trigger area but
+leaves the root fix open; the new immediate blocker is EGL library selection.
+See [the no-winedevice run](20261230-windows-blender-no-winedevice.md).
+
 ## 7. Next diagnostic (v2)
 
 The canonical `build/windows-blender-gl-diag-esp` now contains the v2 launcher

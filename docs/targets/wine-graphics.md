@@ -17,8 +17,11 @@ WSL2, requested a core-profile 4.3 context, reported
 exited 0. This is host-only evidence. The 8 GiB Windows Blender data volume is
 now staged and has been booted twice under QEMU: after fixing the AHCI LBA48
 HOB mapping, `/data` mounted and the x86_64 Wine process started, but the GL
-probe stalled before any marker and the run timed out. **No OS Wine GL pass, no
-Windows Blender window/GPU run and no QEMU marker exist yet.** The regular
+probe stalled before any marker and the run timed out. The later
+`prewarmed-no-winedevice` profile bypassed the wineserver async spin and got
+the probe to run; it now fails in Wine's WGL EGL init with a missing
+`EGL_KHR_client_get_all_proc_addresses` client extension. **No OS Wine GL pass,
+no Windows Blender window/GPU run and no QEMU marker exist yet.** The regular
 full-profile build is
 `scripts/build-wine-wow64.sh --profile wayland-gui-gl`; the artifacts used for
 this result are the targeted overlay described below.
@@ -139,11 +142,16 @@ the overlay is under `build/wine-wayland-gl-overlay/`.
    no GL marker at 900 s. A WINEDEBUG diagnostic then loaded 51 modules (last
    `imm32.dll`) before serial went quiet; QMP CPU samples found a user-mode
    spin at `0x40023be0`/`0x40023bef`, matching `wineserver`'s
-   `cancel_terminating_thread_asyncs` loop. The immediate blocker is this
-   probable wineserver async-list spin (the GL probe is never reached), not
-   host GL. A v2 retest with the candidate clock/futex/SYS_EXIT-fixed kernel
-   still hit the same wineserver PC; see
+   `cancel_terminating_thread_asyncs` loop. A v2 retest with the candidate
+   clock/futex/SYS_EXIT-fixed kernel still hit the same wineserver PC; see
    [the retest evidence](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md).
+   The `prewarmed-no-winedevice` run then **bypassed the spin** and reached
+   the WGL probe, but it fails in Wine's `egl_init` because
+   `EGL_KHR_client_get_all_proc_addresses` is missing; the probe reports
+   `WINE_GL_PROBE FAILED status=2` at `choose_pixel_format`, with no GL43. The
+   immediate blocker is now WGL/EGL library selection, not the wineserver spin
+   or host GL; see
+   [the no-winedevice run](../evidence/wine-wayland-gui/20261230-windows-blender-no-winedevice.md).
    The known-passing Linux Blender GL 4.3 run has the same GtkGLArea/
    `eglMakeCurrent` warnings, so they are not evidence of guest virgl failure.
    See
