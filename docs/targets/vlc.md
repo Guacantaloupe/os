@@ -52,6 +52,8 @@ Evidence:
 - [sigwaitfix live VLC log](../evidence/vlc/20261230-vlc-os-sigwaitfix-live-vlc.log)
 - [sigwaitfix QMP thread table](../evidence/vlc/20261230-vlc-os-sigwaitfix-hang-threads.txt)
 - [QMP thread-inspection procedure](../evidence/vlc/qmp-thread-inspection.md)
+- [offline playback futex analysis](../evidence/vlc/20261230-vlc-playback-futex-analysis.md)
+- [host no-audio diagnostic log](../evidence/vlc/20261230-vlc-host-noaudio.log)
 
 ## Package base: no official Linux AppImage
 
