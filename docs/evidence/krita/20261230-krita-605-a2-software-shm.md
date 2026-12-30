@@ -145,12 +145,45 @@ The A2 host backup is at
 `build/round74-krita-raster-config-backup-20261230-065528/`; the shared image
 config remains staged and has not been restored.
 
-The new launcher default/auto-ensure code was compiled and the config module
-was unit-tested on the host; no QEMU was started for this persistence change.
-The A2 result above was obtained with the explicit software-Qt ESP5 plus the
-manually staged config.  A later OS QEMU run should collect the
-`linux-krita: raster-config ...` marker to confirm the automatic path in the
-guest.
+The persistence change itself was prepared host-only; no QEMU was started for
+that preparation.  The follow-up default-launcher run below confirmed the
+automatic path in the guest.  The earlier A2 result above was obtained with the
+explicit software-Qt ESP5 plus the manually staged config.
+
+### Default-launcher runtime acceptance (follow-up, 2026-12-30)
+
+The committed default GUI launcher was staged into
+`build/wayland-file-manager-krita-esp5-a2-default-esp` (label
+`esp5-a2-default`), holding the A2 baseline kernel/compositor/welcome/input
+constant so only the launcher and Limine config changed.  The run used
+`round74-krita-esp5-a2-default-run-qemu.sh` plus the extended QMP watcher.
+QEMU was stopped after sufficient evidence.
+
+```text
+linux-krita: raster-config ensured
+linux-krita: raster-config kritadisplayrc unchanged
+linux-krita: raster-config kritarc unchanged
+linux-krita: env QSG_RHI_BACKEND=software
+linux-krita: env QT_QUICK_BACKEND=software
+```
+
+No `raster-config FAIL`, no backup was needed, and no config anomaly was
+logged.  The Krita window produced 12 per-surface records: commit 1 `kind=none`,
+commits 2–12 **`kind=shm`** (11 SHM, 0 dmabuf), with
+`client_nonblack=252/256`, `scene_nonblack=256/256`,
+`present_nonblack=256/256`, and advancing frame callbacks.  QMP showed the full
+Krita UI; there was no SHM black screen.
+
+![Default GUI launcher runtime acceptance: Krita via A2 software-Qt/SHM](20261230-krita-605-a2-default-launcher.png)
+
+The TCG window appeared about 92 minutes after QEMU start (slower than the
+earlier ~50-minute A2 run, with no launcher/config failure).  Full acceptance
+logs and QMP frames are under
+`build/round74-krita-esp5-a2-default-final-evidence/`; the prepared
+ESP/hash/command record is at
+`build/round74-krita-esp5-a2-default-acceptance.txt`.  The hardware-GL opt-in
+launcher was built and manifest-verified on the host but not run in this
+acceptance; the existing B diagnostic ESP remains unchanged.
 
 Host-only verification (no image/QEMU) performed for this record:
 
@@ -166,7 +199,8 @@ build/round74-krita-raster-config-selftest
 The host staging tool was also exercised on a temporary fixture with
 `apply`/`apply`/`restore`: the second apply did not create another backup, and
 restore returned the original three config hashes.  Prepared host launcher
-builds (not yet run in the guest):
+builds (the default GUI build was subsequently exercised by the
+default-launcher acceptance above; the hardware-GL build remains host-only):
 
 - default GUI: `build/round74-krita-default-launcher/krita-gui-trace-launcher.elf`
   (SHA-256

@@ -31,8 +31,12 @@
   Hardware GL is explicit via `-HardwareGl` or `KRITA_HARDWARE_GL=1`.  The
   reusable host path is `scripts/stage-linux-krita-raster-config.sh`
   (`apply`/`inspect`/`restore`).  The A2 config and host backup remain staged
-  (not restored); the new launcher auto-ensure path was compiled and
-  unit-tested on the host and still needs a future QEMU marker check.
+  (not restored).  The committed default launcher was runtime-validated in the
+  `esp5-a2-default` acceptance (2026-12-30): `raster-config ensured` with both
+  files unchanged, software Qt env, 11 SHM Krita commits / no dmabuf,
+  `client_nonblack=252/256`, full QMP UI; no SHM black screen or config anomaly.
+  Hardware GL remains BLOCKED and the hardware opt-in was compile/manifest
+  verified but not run.
 
 ## 2026-12-29 更新
 

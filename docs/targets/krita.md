@@ -229,10 +229,14 @@ powershell -File scripts/build-linux-krita-launcher.ps1 -OutputDirectory <dir> -
 powershell -File scripts/build-linux-krita-launcher.ps1 -OutputDirectory <dir> -Gui -Trace -Diagnostics -HardwareGl
 ```
 
-A2 was obtained with the explicit software-Qt ESP5 plus manually staged config.
-The new default launcher path and auto-ensure code were compiled and unit-tested
-on the host but have not yet been exercised in a new QEMU; the next OS run
-should confirm the `linux-krita: raster-config ...` markers.
+A2 was originally obtained with the explicit software-Qt ESP5 plus manually
+staged config.  The committed default launcher was later staged with the A2
+baseline components and runtime-validated (label `esp5-a2-default`):
+`linux-krita: raster-config ensured` (both config files `unchanged`), software
+Qt environment, 11 SHM Krita commits with no dmabuf, `client_nonblack=252/256`,
+and the full UI in QMP.  The TCG window appeared about 92 minutes after launch;
+no SHM black screen, config anomaly, or launcher failure occurred.  See the
+[A2 default-launcher section](../evidence/krita/20261230-krita-605-a2-software-shm.md#default-launcher-runtime-acceptance-follow-up-2026-12-30).
 
 ## GUI bring-up
 
