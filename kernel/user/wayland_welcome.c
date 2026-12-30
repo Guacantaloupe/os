@@ -213,7 +213,7 @@ static const welcome_settings_category_t g_settings_categories[] = {
     {"DNS", "Configure resolver addresses, search domains and policy.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"FIREWALL", "Review and change system traffic rules.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"ACCOUNT PERMISSIONS", "Review app permissions; user accounts and roles are unavailable.", SETTINGS_PAGE_APPS},
-    {"MOUSE", "Pointer speed (M), scroll (S), primary button (B), double-click (D), style (T), cursor size (C).", SETTINGS_PAGE_DESKTOP},
+    {"MOUSE", "Pointer speed (M), acceleration (A), scroll (S), primary button (B), double-click (D), style (T), cursor size (C).", SETTINGS_PAGE_DESKTOP},
     {"KEYBOARD", "Choose US or Dvorak and key repeat; device settings are unavailable.", SETTINGS_PAGE_DESKTOP},
     {"TOUCHPAD", "Configure touchpad gestures, speed, click and palm rejection.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"TOUCHSCREEN", "Calibrate touch input and configure orientation.", SETTINGS_PAGE_UNIMPLEMENTED},
@@ -437,6 +437,8 @@ struct welcome_app {
     uint32_t pointer_primary_button;
     uint32_t pointer_double_click_ms;
     uint32_t pointer_style;
+    uint32_t pointer_acceleration;
+    int pointer_acceleration_known;
     uint32_t wallpaper_id;
     uint32_t wallpaper_custom;
     uint32_t dock_visible;
@@ -5624,13 +5626,19 @@ static int welcome_pointer_extra_request(welcome_app_t *app,
         minimum = OS_DESKTOP_POINTER_STYLE_CLASSIC;
         maximum = OS_DESKTOP_POINTER_STYLE_COUNT - 1U;
         label = "POINTER STYLE";
+    } else if (operation == OS_DESKTOP_OP_GET_POINTER_ACCELERATION ||
+               operation == OS_DESKTOP_OP_SET_POINTER_ACCELERATION) {
+        minimum = OS_DESKTOP_POINTER_ACCELERATION_OFF;
+        maximum = OS_DESKTOP_POINTER_ACCELERATION_COUNT - 1U;
+        label = "POINTER ACCELERATION";
     } else {
         return -1;
     }
     int is_set = (operation == OS_DESKTOP_OP_SET_SCROLL_SPEED ||
                   operation == OS_DESKTOP_OP_SET_PRIMARY_BUTTON ||
                   operation == OS_DESKTOP_OP_SET_DOUBLE_CLICK_TIME ||
-                  operation == OS_DESKTOP_OP_SET_POINTER_STYLE);
+                  operation == OS_DESKTOP_OP_SET_POINTER_STYLE ||
+                  operation == OS_DESKTOP_OP_SET_POINTER_ACCELERATION);
     if (is_set && !app->settings_mode)
         return -1;
     if (is_set && (value < minimum || value > maximum))
@@ -5681,6 +5689,14 @@ static int welcome_pointer_extra_request(welcome_app_t *app,
         snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
                  app->pointer_style == OS_DESKTOP_POINTER_STYLE_INVERTED
                      ? "STYLE INVERTED" : "STYLE CLASSIC");
+    } else if (operation == OS_DESKTOP_OP_GET_POINTER_ACCELERATION ||
+               operation == OS_DESKTOP_OP_SET_POINTER_ACCELERATION) {
+        app->pointer_acceleration = (uint32_t)request.data[1];
+        app->pointer_acceleration_known = 1;
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 app->pointer_acceleration ==
+                             OS_DESKTOP_POINTER_ACCELERATION_ON
+                     ? "ACCEL ON (A)" : "ACCEL OFF (A)");
     } else {
         app->pointer_double_click_ms = (uint32_t)request.data[1];
         snprintf(app->desktop_status, sizeof(app->desktop_status),
@@ -5734,6 +5750,18 @@ static int welcome_pointer_style_advance(welcome_app_t *app) {
         ? (app->pointer_style + 1U) % OS_DESKTOP_POINTER_STYLE_COUNT : 0U;
     return welcome_pointer_extra_request(
         app, OS_DESKTOP_OP_SET_POINTER_STYLE, next);
+}
+
+static int welcome_pointer_acceleration_toggle(welcome_app_t *app) {
+    if (app && !app->pointer_acceleration_known)
+        (void)welcome_pointer_extra_request(
+            app, OS_DESKTOP_OP_GET_POINTER_ACCELERATION, 0);
+    uint32_t next = app &&
+            app->pointer_acceleration == OS_DESKTOP_POINTER_ACCELERATION_ON
+        ? OS_DESKTOP_POINTER_ACCELERATION_OFF
+        : OS_DESKTOP_POINTER_ACCELERATION_ON;
+    return welcome_pointer_extra_request(
+        app, OS_DESKTOP_OP_SET_POINTER_ACCELERATION, next);
 }
 
 static uint32_t welcome_pointer_double_click_ms(welcome_app_t *app) {
@@ -6788,6 +6816,8 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
             app, OS_DESKTOP_OP_GET_DOUBLE_CLICK_TIME, 0);
         (void)welcome_pointer_extra_request(
             app, OS_DESKTOP_OP_GET_POINTER_STYLE, 0);
+        (void)welcome_pointer_extra_request(
+            app, OS_DESKTOP_OP_GET_POINTER_ACCELERATION, 0);
     } else if (app->settings_page == 3U) {
         (void)welcome_settings_storage_refresh(app);
     } else if (app->settings_page == 4U) {
@@ -11117,6 +11147,12 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
         if (key == 20U) {
             (void)welcome_pointer_style_advance(app);
             puts("Settings keyboard: changed pointer style");
+            fflush(stdout);
+            return 1;
+        }
+        if (key == 30U) {
+            (void)welcome_pointer_acceleration_toggle(app);
+            puts("Settings keyboard: toggled pointer acceleration");
             fflush(stdout);
             return 1;
         }

@@ -108,6 +108,7 @@ _Static_assert(SESSION_LOCK_SALT_SIZE == 16 && SESSION_LOCK_DIGEST_SIZE == 32,
 #include "os_image_cover.h"
 #include "desktop_window_layout.h"
 #include "desktop_window_snap.h"
+#include "desktop_pointer_acceleration.h"
 #include "desktop_accent.h"
 #include "desktop_dwm.h"
 #include "fluent2_controls.h"
@@ -918,8 +919,12 @@ struct compositor_state {
     uint32_t pointer_primary_button;
     uint32_t pointer_double_click_index;
     uint32_t pointer_style;
+    uint32_t pointer_acceleration;
     int32_t pointer_speed_remainder_x;
     int32_t pointer_speed_remainder_y;
+    int32_t pointer_acceleration_remainder_x;
+    int32_t pointer_acceleration_remainder_y;
+    os_pointer_acceleration_clock_t pointer_acceleration_clock;
     int pointer_settings_smoke_enabled;
     int pointer_settings_smoke_reported;
     uint32_t pointer_settings_smoke_events;
@@ -16522,20 +16527,37 @@ static uint64_t input_time_microseconds(void) {
 
 static int32_t pointer_scale_delta(compositor_state_t *state, int32_t delta,
                                    int32_t *remainder) {
-    if (!state || !remainder || !state->pointer_speed_percent) return delta;
-    int64_t numerator = (int64_t)delta * state->pointer_speed_percent +
-                        *remainder;
-    int64_t scaled = numerator / 100;
-    int64_t next_remainder = numerator - scaled * 100;
-    if (scaled > INT32_MAX) {
-        scaled = INT32_MAX;
-        next_remainder = 0;
-    } else if (scaled < INT32_MIN) {
-        scaled = INT32_MIN;
-        next_remainder = 0;
+    if (!state) return delta;
+    return os_pointer_linear_scale(delta, state->pointer_speed_percent,
+                                   remainder);
+}
+
+/* Pointer acceleration is an opt-in first stage on raw hardware motion. When
+ * it is off this calls the same linear scale and remainder path as before.
+ * When it is on, one bounded factor derived from the raw motion magnitude and
+ * monotonic event interval is applied before the pointer-speed scale. */
+static void pointer_motion_deltas(compositor_state_t *state, int32_t raw_x,
+                                  int32_t raw_y, int32_t *dx, int32_t *dy) {
+    if (!state || !dx || !dy) return;
+    if (state->pointer_acceleration != OS_DESKTOP_POINTER_ACCELERATION_ON) {
+        *dx = pointer_scale_delta(state, raw_x,
+                                  &state->pointer_speed_remainder_x);
+        *dy = pointer_scale_delta(state, raw_y,
+                                  &state->pointer_speed_remainder_y);
+        return;
     }
-    *remainder = (int32_t)next_remainder;
-    return (int32_t)scaled;
+    uint32_t factor = os_pointer_acceleration_sample(
+        &state->pointer_acceleration_clock,
+        OS_DESKTOP_POINTER_ACCELERATION_ON, raw_x, raw_y,
+        input_time_microseconds());
+    *dx = os_pointer_accelerated_scale(
+        raw_x, factor, state->pointer_speed_percent,
+        &state->pointer_acceleration_remainder_x,
+        &state->pointer_speed_remainder_x);
+    *dy = os_pointer_accelerated_scale(
+        raw_y, factor, state->pointer_speed_percent,
+        &state->pointer_acceleration_remainder_y,
+        &state->pointer_speed_remainder_y);
 }
 
 static void relative_pointer_send_motion(compositor_state_t *state,
@@ -17071,7 +17093,8 @@ typedef struct {
     wayland_desktop_app_permission_record_t
         permissions[WL_DEMO_MAX_SAVED_APP_PERMISSIONS];
     /* Versions 7/8 use the low dock bits. Version 9 adds the snap distance
-     * in bits 8 through 15. Version 10 adds the accent in bits 16 through 17. */
+     * in bits 8 through 15. Version 10 adds the accent in bits 16 through 17.
+     * Version 13 uses bit 31 for opt-in pointer acceleration. */
     uint32_t shell_preferences;
     uint32_t checksum;
 } wayland_desktop_settings_config_v7_t;
@@ -18112,7 +18135,8 @@ static int desktop_settings_v7_slot_read(
         config->magic == WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC &&
         (config->version == 7U || config->version == 8U ||
          config->version == 9U || config->version == 10U ||
-         config->version == 11U || config->version == 12U) &&
+         config->version == 11U || config->version == 12U ||
+         config->version == OS_POINTER_ACCELERATION_FORMAT_VERSION) &&
         config->generation != 0 &&
         config->checksum == desktop_settings_v7_checksum(config) &&
         config->layout < OS_DESKTOP_KEYBOARD_LAYOUT_COUNT &&
@@ -18132,7 +18156,8 @@ static int desktop_settings_v7_slot_read(
                ~(0xff03U |
                  (config->version >= 10U ? OS_DESKTOP_ACCENT_PREF_MASK : 0U) |
                  (config->version >= 11U ? WL_DEMO_POINTER_NEW_PREF_MASK : 0U) |
-                 (config->version >= 12U ? WL_DEMO_POINTER_STYLE_PREF_MASK : 0U))) == 0 &&
+                 (config->version >= 12U ? WL_DEMO_POINTER_STYLE_PREF_MASK : 0U) |
+                 os_pointer_acceleration_preference_mask(config->version))) == 0 &&
               ((config->shell_preferences >> 8) & 0xffU) <= OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE &&
               os_desktop_accent_from_preferences(config->shell_preferences) < OS_DESKTOP_ACCENT_COUNT &&
               (config->version < 11U ||
@@ -18459,6 +18484,7 @@ static int desktop_settings_config_load(compositor_state_t *state) {
     state->pointer_primary_button = OS_DESKTOP_POINTER_PRIMARY_LEFT;
     state->pointer_double_click_index = 1U;
     state->pointer_style = OS_DESKTOP_POINTER_STYLE_DEFAULT;
+    state->pointer_acceleration = OS_DESKTOP_POINTER_ACCELERATION_DEFAULT;
     memset(state->app_network_permissions, 0,
            sizeof(state->app_network_permissions));
     wayland_desktop_settings_config_v7_t slot_v7_a = {0};
@@ -18505,6 +18531,10 @@ static int desktop_settings_config_load(compositor_state_t *state) {
                     (selected->shell_preferences >>
                      WL_DEMO_POINTER_STYLE_PREF_SHIFT) & 3U;
         }
+        /* Bit 31 was free through format v12; v13 is the first record that
+         * interprets it. Older records therefore restore acceleration off. */
+        state->pointer_acceleration = os_pointer_acceleration_from_record(
+            selected->version, selected->shell_preferences);
         state->desktop_settings_generation = selected->generation;
         state->desktop_settings_active_slot = active_slot;
         desktop_settings_apply_permissions(
@@ -18861,6 +18891,7 @@ static int desktop_settings_store(compositor_state_t *state,
         state->pointer_double_click_index >=
             OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT ||
         state->pointer_style >= OS_DESKTOP_POINTER_STYLE_COUNT ||
+        !os_pointer_acceleration_valid(state->pointer_acceleration) ||
         state->window_snap_distance > OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE ||
         state->desktop_accent >= OS_DESKTOP_ACCENT_COUNT ||
         state->desktop_settings_generation == UINT64_MAX)
@@ -18870,7 +18901,7 @@ static int desktop_settings_store(compositor_state_t *state,
     if (OS_BUILTIN_APP_COUNT > WL_DEMO_MAX_SAVED_APP_PERMISSIONS) return -1;
     wayland_desktop_settings_config_v7_t config = {
         .magic = WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC,
-        .version = 12U,
+        .version = OS_POINTER_ACCELERATION_FORMAT_VERSION,
         .generation = generation,
         .layout = layout,
         .rate_hz = rate_hz,
@@ -18888,7 +18919,9 @@ static int desktop_settings_store(compositor_state_t *state,
                         (state->pointer_double_click_index <<
                          WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT) |
                         (state->pointer_style <<
-                         WL_DEMO_POINTER_STYLE_PREF_SHIFT),
+                         WL_DEMO_POINTER_STYLE_PREF_SHIFT) |
+                        os_pointer_acceleration_to_preferences(
+                            state->pointer_acceleration),
     };
     for (uint32_t app_index = 0; app_index < OS_BUILTIN_APP_COUNT;
          ++app_index) {
@@ -19000,13 +19033,14 @@ static int pointer_scroll_speed_apply(compositor_state_t *state,
     if (!state || percent < OS_DESKTOP_POINTER_SCROLL_MIN_PERCENT ||
         percent > OS_DESKTOP_POINTER_SCROLL_MAX_PERCENT)
         return -1;
+    /* Store the requested value: desktop_settings_store serializes state. */
+    state->pointer_scroll_speed_percent = percent;
     int persistence_status = state->desktop_settings_persistence_enabled
         ? desktop_settings_store(state, state->keyboard_layout,
                                   state->keyboard_repeat_rate_hz,
                                   state->keyboard_repeat_delay_ms,
                                   state->pointer_speed_percent,
                                   state->cursor_size_percent) : 0;
-    state->pointer_scroll_speed_percent = percent;
     printf("Wayland pointer scroll speed changed to %u%%\n", percent);
     if (persistence_status != 0)
         printf("Wayland pointer scroll speed could not be saved to /ext; current session updated\n");
@@ -19018,13 +19052,14 @@ static int pointer_primary_button_apply(compositor_state_t *state,
                                         uint32_t primary_button) {
     if (!state || primary_button > OS_DESKTOP_POINTER_PRIMARY_RIGHT)
         return -1;
+    /* Store the requested value: desktop_settings_store serializes state. */
+    state->pointer_primary_button = primary_button;
     int persistence_status = state->desktop_settings_persistence_enabled
         ? desktop_settings_store(state, state->keyboard_layout,
                                   state->keyboard_repeat_rate_hz,
                                   state->keyboard_repeat_delay_ms,
                                   state->pointer_speed_percent,
                                   state->cursor_size_percent) : 0;
-    state->pointer_primary_button = primary_button;
     printf("Wayland primary pointer button changed to %s\n",
            primary_button == OS_DESKTOP_POINTER_PRIMARY_RIGHT
                ? "right" : "left");
@@ -19040,16 +19075,17 @@ static int pointer_double_click_time_apply(compositor_state_t *state,
     if (!state ||
         pointer_double_click_index_for_ms(milliseconds, &index) != 0)
         return -1;
+    /* Store the requested value: desktop_settings_store serializes state. */
+    state->pointer_double_click_index = index;
+    state->title_click_time_ms = 0;
+    state->title_click_window_id = 0;
+    state->title_press_active = 0;
     int persistence_status = state->desktop_settings_persistence_enabled
         ? desktop_settings_store(state, state->keyboard_layout,
                                   state->keyboard_repeat_rate_hz,
                                   state->keyboard_repeat_delay_ms,
                                   state->pointer_speed_percent,
                                   state->cursor_size_percent) : 0;
-    state->pointer_double_click_index = index;
-    state->title_click_time_ms = 0;
-    state->title_click_window_id = 0;
-    state->title_press_active = 0;
     printf("Wayland double-click time changed to %u ms\n", milliseconds);
     if (persistence_status != 0)
         printf("Wayland double-click time could not be saved to /ext; current session updated\n");
@@ -19061,13 +19097,14 @@ static int pointer_style_apply(compositor_state_t *state,
                                uint32_t pointer_style) {
     if (!state || pointer_style >= OS_DESKTOP_POINTER_STYLE_COUNT)
         return -1;
+    /* Store the requested value: desktop_settings_store serializes state. */
+    state->pointer_style = pointer_style;
     int persistence_status = state->desktop_settings_persistence_enabled
         ? desktop_settings_store(state, state->keyboard_layout,
                                   state->keyboard_repeat_rate_hz,
                                   state->keyboard_repeat_delay_ms,
                                   state->pointer_speed_percent,
                                   state->cursor_size_percent) : 0;
-    state->pointer_style = pointer_style;
     printf("Wayland pointer style changed to %s\n",
            pointer_style == OS_DESKTOP_POINTER_STYLE_INVERTED
                ? "inverted" : "classic");
@@ -19075,6 +19112,30 @@ static int pointer_style_apply(compositor_state_t *state,
         printf("Wayland pointer style could not be saved to /ext; current session updated\n");
     fflush(stdout);
     render_scene(state);
+    return 0;
+}
+
+static int pointer_acceleration_apply(compositor_state_t *state,
+                                      uint32_t acceleration) {
+    if (!state || !os_pointer_acceleration_valid(acceleration))
+        return -1;
+    /* Update the session value before the journal write so this save contains
+     * the value the caller just requested. */
+    state->pointer_acceleration = acceleration;
+    state->pointer_acceleration_remainder_x = 0;
+    state->pointer_acceleration_remainder_y = 0;
+    state->pointer_acceleration_clock.have_last_motion = 0;
+    int persistence_status = state->desktop_settings_persistence_enabled
+        ? desktop_settings_store(state, state->keyboard_layout,
+                                  state->keyboard_repeat_rate_hz,
+                                  state->keyboard_repeat_delay_ms,
+                                  state->pointer_speed_percent,
+                                  state->cursor_size_percent) : 0;
+    printf("Wayland pointer acceleration changed to %s\n",
+           os_pointer_acceleration_name(acceleration));
+    if (persistence_status != 0)
+        printf("Wayland pointer acceleration could not be saved to /ext; current session updated\n");
+    fflush(stdout);
     return 0;
 }
 
@@ -23346,10 +23407,9 @@ static void pointer_deliver(compositor_state_t *state,
     uint32_t now = input_time_milliseconds();
     if (state->screenshot_select_mode) {
         if (event->type == OS_LINUX_INPUT_EVENT_MOUSE_MOTION) {
-            int32_t dx = pointer_scale_delta(
-                state, event->x, &state->pointer_speed_remainder_x);
-            int32_t dy = pointer_scale_delta(
-                state, event->y, &state->pointer_speed_remainder_y);
+            int32_t dx = 0;
+            int32_t dy = 0;
+            pointer_motion_deltas(state, event->x, event->y, &dx, &dy);
             int64_t x = (int64_t)state->pointer_x + dx;
             int64_t y = (int64_t)state->pointer_y + dy;
             if (x < 0) x = 0;
@@ -23422,10 +23482,9 @@ static void pointer_deliver(compositor_state_t *state,
         render_scene(state);
     }
     if (event->type == OS_LINUX_INPUT_EVENT_MOUSE_MOTION) {
-        int32_t dx = pointer_scale_delta(
-            state, event->x, &state->pointer_speed_remainder_x);
-        int32_t dy = pointer_scale_delta(
-            state, event->y, &state->pointer_speed_remainder_y);
+        int32_t dx = 0;
+        int32_t dy = 0;
+        pointer_motion_deltas(state, event->x, event->y, &dx, &dy);
         int32_t pointer_before_x = state->pointer_x;
         int32_t pointer_before_y = state->pointer_y;
         int dock_was_visible = desktop_dock_visible(state);
@@ -26316,6 +26375,10 @@ notification_post_done:     ;
                        request.data[1] == 0 && request.data[2] == 0) {
                 reply.data[0] = OS_DESKTOP_STATUS_OK;
                 reply.data[1] = state->pointer_style;
+            } else if (operation == OS_DESKTOP_OP_GET_POINTER_ACCELERATION &&
+                       request.data[1] == 0 && request.data[2] == 0) {
+                reply.data[0] = OS_DESKTOP_STATUS_OK;
+                reply.data[1] = state->pointer_acceleration;
             } else if (operation == OS_DESKTOP_OP_GET_LAST_APP_STATUS &&
                        request.data[1] == 0 && request.data[2] == 0) {
                 if (!state->last_launched_app_instance_id) {
@@ -26429,6 +26492,17 @@ notification_post_done:     ;
                 } else {
                     reply.data[0] = OS_DESKTOP_STATUS_OK;
                     reply.data[1] = state->pointer_style;
+                }
+            } else if (operation == OS_DESKTOP_OP_SET_POINTER_ACCELERATION) {
+                if (request.data[2] != 0 ||
+                    request.data[1] >= OS_DESKTOP_POINTER_ACCELERATION_COUNT) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (pointer_acceleration_apply(
+                               state, (uint32_t)request.data[1]) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->pointer_acceleration;
                 }
             } else if (operation == OS_DESKTOP_OP_SWITCH_WORKSPACE) {
                 if (request.data[1] != state->desktop_generation) {
@@ -29587,6 +29661,13 @@ static int pointer_constraint_hint_smoke(client_state_t *client,
     uint32_t saved_pointer_speed = compositor->pointer_speed_percent;
     int32_t saved_remainder_x = compositor->pointer_speed_remainder_x;
     int32_t saved_remainder_y = compositor->pointer_speed_remainder_y;
+    uint32_t saved_pointer_acceleration = compositor->pointer_acceleration;
+    int32_t saved_acceleration_remainder_x =
+        compositor->pointer_acceleration_remainder_x;
+    int32_t saved_acceleration_remainder_y =
+        compositor->pointer_acceleration_remainder_y;
+    os_pointer_acceleration_clock_t saved_acceleration_clock =
+        compositor->pointer_acceleration_clock;
     uint32_t relative_before = client->relative_pointer_motion_events;
     client->relative_pointer_accelerated_dx_total = 0;
     client->relative_pointer_accelerated_dy_total = 0;
@@ -29595,6 +29676,11 @@ static int pointer_constraint_hint_smoke(client_state_t *client,
     compositor->pointer_speed_percent = 125U;
     compositor->pointer_speed_remainder_x = 0;
     compositor->pointer_speed_remainder_y = 0;
+    compositor->pointer_acceleration = OS_DESKTOP_POINTER_ACCELERATION_OFF;
+    compositor->pointer_acceleration_remainder_x = 0;
+    compositor->pointer_acceleration_remainder_y = 0;
+    compositor->pointer_acceleration_clock =
+        (os_pointer_acceleration_clock_t){0};
     const os_linux_input_event_t scaled_motion = {
         .type = OS_LINUX_INPUT_EVENT_MOUSE_MOTION,
         .x = 1,
@@ -29616,6 +29702,12 @@ static int pointer_constraint_hint_smoke(client_state_t *client,
     compositor->pointer_speed_percent = saved_pointer_speed;
     compositor->pointer_speed_remainder_x = saved_remainder_x;
     compositor->pointer_speed_remainder_y = saved_remainder_y;
+    compositor->pointer_acceleration = saved_pointer_acceleration;
+    compositor->pointer_acceleration_remainder_x =
+        saved_acceleration_remainder_x;
+    compositor->pointer_acceleration_remainder_y =
+        saved_acceleration_remainder_y;
+    compositor->pointer_acceleration_clock = saved_acceleration_clock;
     if (!relative_values_valid) {
         printf("Wayland relative-pointer accelerated/raw scaling failed: events=%u/%u accelerated=%lld,%lld expected=%d,%d raw=%lld,%lld expected=%d,%d errno=%d\n",
                relative_before, client->relative_pointer_motion_events,
@@ -31135,6 +31227,13 @@ static int run_aarch64_relative_pointer_scaling_smoke(
     uint32_t saved_pointer_speed = compositor->pointer_speed_percent;
     int32_t saved_remainder_x = compositor->pointer_speed_remainder_x;
     int32_t saved_remainder_y = compositor->pointer_speed_remainder_y;
+    uint32_t saved_pointer_acceleration = compositor->pointer_acceleration;
+    int32_t saved_acceleration_remainder_x =
+        compositor->pointer_acceleration_remainder_x;
+    int32_t saved_acceleration_remainder_y =
+        compositor->pointer_acceleration_remainder_y;
+    os_pointer_acceleration_clock_t saved_acceleration_clock =
+        compositor->pointer_acceleration_clock;
     uint32_t relative_before = client->relative_pointer_motion_events;
     uint32_t pointer_motion_before = client->pointer_motion_events;
     int32_t client_pointer_before_x = client->pointer_enter_x;
@@ -31157,6 +31256,11 @@ static int run_aarch64_relative_pointer_scaling_smoke(
     compositor->pointer_speed_percent = 125U;
     compositor->pointer_speed_remainder_x = 0;
     compositor->pointer_speed_remainder_y = 0;
+    compositor->pointer_acceleration = OS_DESKTOP_POINTER_ACCELERATION_OFF;
+    compositor->pointer_acceleration_remainder_x = 0;
+    compositor->pointer_acceleration_remainder_y = 0;
+    compositor->pointer_acceleration_clock =
+        (os_pointer_acceleration_clock_t){0};
 
     puts("Wayland AArch64 relative-pointer scaling smoke ready");
     fflush(stdout);
@@ -31195,6 +31299,12 @@ static int run_aarch64_relative_pointer_scaling_smoke(
     compositor->pointer_speed_percent = saved_pointer_speed;
     compositor->pointer_speed_remainder_x = saved_remainder_x;
     compositor->pointer_speed_remainder_y = saved_remainder_y;
+    compositor->pointer_acceleration = saved_pointer_acceleration;
+    compositor->pointer_acceleration_remainder_x =
+        saved_acceleration_remainder_x;
+    compositor->pointer_acceleration_remainder_y =
+        saved_acceleration_remainder_y;
+    compositor->pointer_acceleration_clock = saved_acceleration_clock;
     zwp_relative_pointer_v1_destroy(client->relative_pointer);
     client->relative_pointer = NULL;
     if (wl_display_roundtrip(client->display) < 0) values_valid = 0;
@@ -31252,6 +31362,13 @@ static int run_aarch64_pointer_constraint_smoke(
     uint32_t saved_pointer_speed = compositor->pointer_speed_percent;
     int32_t saved_remainder_x = compositor->pointer_speed_remainder_x;
     int32_t saved_remainder_y = compositor->pointer_speed_remainder_y;
+    uint32_t saved_pointer_acceleration = compositor->pointer_acceleration;
+    int32_t saved_acceleration_remainder_x =
+        compositor->pointer_acceleration_remainder_x;
+    int32_t saved_acceleration_remainder_y =
+        compositor->pointer_acceleration_remainder_y;
+    os_pointer_acceleration_clock_t saved_acceleration_clock =
+        compositor->pointer_acceleration_clock;
     uint32_t locked_before = client->pointer_constraint_locked_events;
     int result = -1;
 
@@ -31293,6 +31410,11 @@ static int run_aarch64_pointer_constraint_smoke(
     compositor->pointer_speed_percent = 125U;
     compositor->pointer_speed_remainder_x = 0;
     compositor->pointer_speed_remainder_y = 0;
+    compositor->pointer_acceleration = OS_DESKTOP_POINTER_ACCELERATION_OFF;
+    compositor->pointer_acceleration_remainder_x = 0;
+    compositor->pointer_acceleration_remainder_y = 0;
+    compositor->pointer_acceleration_clock =
+        (os_pointer_acceleration_clock_t){0};
 
     puts("Wayland AArch64 locked-pointer smoke ready");
     fflush(stdout);
@@ -31327,6 +31449,12 @@ static int run_aarch64_pointer_constraint_smoke(
     compositor->pointer_speed_percent = saved_pointer_speed;
     compositor->pointer_speed_remainder_x = saved_remainder_x;
     compositor->pointer_speed_remainder_y = saved_remainder_y;
+    compositor->pointer_acceleration = saved_pointer_acceleration;
+    compositor->pointer_acceleration_remainder_x =
+        saved_acceleration_remainder_x;
+    compositor->pointer_acceleration_remainder_y =
+        saved_acceleration_remainder_y;
+    compositor->pointer_acceleration_clock = saved_acceleration_clock;
     if (!locked_motion_valid) {
         printf("Wayland AArch64 locked-pointer motion failed: absolute=%u/%u position=%d,%d expected=%d,%d relative=%u/%u accelerated=%lld,%lld raw=%lld,%lld errno=%d\n",
                motion_before, client->pointer_motion_events,
@@ -31367,6 +31495,12 @@ cleanup:
     compositor->pointer_speed_percent = saved_pointer_speed;
     compositor->pointer_speed_remainder_x = saved_remainder_x;
     compositor->pointer_speed_remainder_y = saved_remainder_y;
+    compositor->pointer_acceleration = saved_pointer_acceleration;
+    compositor->pointer_acceleration_remainder_x =
+        saved_acceleration_remainder_x;
+    compositor->pointer_acceleration_remainder_y =
+        saved_acceleration_remainder_y;
+    compositor->pointer_acceleration_clock = saved_acceleration_clock;
     if (client->locked_pointer) {
         zwp_locked_pointer_v1_destroy(client->locked_pointer);
         client->locked_pointer = NULL;
@@ -38493,6 +38627,8 @@ int main(int argc, char **argv) {
     g_compositor.pointer_primary_button = OS_DESKTOP_POINTER_PRIMARY_LEFT;
     g_compositor.pointer_double_click_index = 1U;
     g_compositor.pointer_style = OS_DESKTOP_POINTER_STYLE_DEFAULT;
+    g_compositor.pointer_acceleration =
+        OS_DESKTOP_POINTER_ACCELERATION_DEFAULT;
     g_compositor.window_snap_distance = OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE;
     g_compositor.time_format = OS_DESKTOP_TIME_FORMAT_24_HOUR;
     g_compositor.pointer_settings_smoke_enabled = pointer_settings_smoke;

@@ -6,10 +6,13 @@ also covers USB HID mouse delivery on x86-64 and AArch64, the x86-64
 VirtIO-input relative pointer, and the AArch64 session pointer-backend path.
 The remaining complete-mouse work is AArch64 VirtIO-input runner/runtime
 coverage, Settings pointer-device selection, touchpad support, pointer
-acceleration, cursor themes, and physical/hotplug validation.
+acceleration QEMU acceptance (the bounded implementation and host tests are in
+place and default off), cursor themes, and physical/hotplug validation.
 
 Runtime evidence is retained in
 [the 2026-12-29 mouse QEMU record](../evidence/input/20261229-mouse-qemu.md).
+Host/build evidence for opt-in pointer acceleration is in
+[the pointer acceleration record](../evidence/mouse/20261229-pointer-acceleration-host.md).
 
 ## Verified capabilities
 
@@ -36,9 +39,16 @@ Runtime evidence is retained in
 - **Wayland pointer:** enter/leave, motion, five buttons, wheel axes, pointer
   speed scaling, absolute/relative pointer constraints, pointer lock, cursor
   surface `set_cursor`, drag-and-drop, popup grabs, pointer preferences.
-- **Settings:** pointer speed, cursor size, scroll speed, primary button,
-  double-click time and Classic/Inverted pointer style; preferences are
-  validated and persisted with the desktop settings record.
+- **Settings:** pointer speed, bounded pointer acceleration (A, default off),
+  cursor size, scroll speed, primary button, double-click time and
+  Classic/Inverted pointer style; preferences are validated and persisted with
+  the desktop settings record (format v13 for acceleration).
+- **Pointer preference save order:** the existing scroll-speed, primary-button,
+  double-click-time and pointer-style apply paths now update the session state
+  before calling `desktop_settings_store`, so the newly requested value is
+  included in the saved record. Pointer acceleration follows the same order.
+  This fixes a pre-existing save-order bug; QEMU restart/persistence verification
+  is still pending.
 - **AArch64 serial fallback:** Microsoft serial mouse over PL011 is a controlled
   test/fallback path; it supports motion and three buttons but has no wheel or
   side buttons.
@@ -51,9 +61,19 @@ Runtime evidence is retained in
 - **Settings device selection and touchpad:** there is no kernel pointer-device
   identity/registry or selector in Settings. Touchpad gestures, palm rejection,
   tap-to-click and natural scrolling are not implemented.
-- **Pointer acceleration:** pointer speed is a fixed 25–300% linear scale with
-  fixed-point remainder accumulation; there is no user-selectable acceleration
-  curve.
+- **Pointer acceleration runtime acceptance:** Settings toggles an opt-in,
+  bounded curve: 1.0x at or below 1000 px/s, rising linearly to 2.0x at or
+  above 5000 px/s, applied to raw motion before the existing 25–300% linear
+  speed scale and its fractional remainder. Acceleration is stored in bit 31
+  of the desktop settings shell preferences; format v13 is the first record
+  that interprets it, so v12 and older records restore it off. Host tests
+  cover the curve, negative/zero/extreme deltas, timestamp rollback,
+  remainder composition, saturation and invalid settings. No QEMU run has
+  enabled acceleration yet, so the end-to-end feel and persistence remain
+  unverified.
+- **Pointer speed remains linear when acceleration is off:** the default OFF
+  path is bit-for-bit the existing 25–300% fixed-point scale and remainder
+  accumulation.
 - **Physical devices/hotplug:** physical USB controllers/mice, reconnect after
   disconnect and power management are unverified. QEMU's USB input runs are
   virtual-device evidence only.
@@ -80,12 +100,17 @@ Runtime evidence is retained in
    pointer-backend marker and passes Welcome resize.
 4. **Settings device selection and touchpad:** pending after the pointer-device
    identity/registry work.
-5. **Physical hardware and reconnect:** pending.
+5. **Pointer acceleration:** ABI, persistence format v13, Settings toggle and
+   host tests are implemented; x86-64 and AArch64 compositor/Settings builds
+   pass. **QEMU runtime and persistence acceptance:** pending.
+6. **Physical hardware and reconnect:** pending.
 
 ## Local checks
 
 - PS/2 displacement helpers: `scripts/test-ps2-mouse-host.ps1`.
 - VirtIO-input mapping/queue: `scripts/test-virtio-input-host.ps1`.
+- Pointer acceleration curve, remainder composition and settings validation:
+  `scripts/test-desktop-pointer-acceleration-host.ps1`.
 - QEMU evidence and reproduction commands:
   [2026-12-29 mouse QEMU record](../evidence/input/20261229-mouse-qemu.md).
 - Static x86-64/AArch64 kernels and compositors must continue to build after

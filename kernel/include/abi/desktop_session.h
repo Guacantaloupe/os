@@ -100,6 +100,9 @@ enum {
     OS_DESKTOP_OP_SET_DOUBLE_CLICK_TIME = 65,
     OS_DESKTOP_OP_GET_POINTER_STYLE = 66,
     OS_DESKTOP_OP_SET_POINTER_STYLE = 67,
+    /* Pointer acceleration is opt-in; OFF preserves the legacy linear scale. */
+    OS_DESKTOP_OP_GET_POINTER_ACCELERATION = 68,
+    OS_DESKTOP_OP_SET_POINTER_ACCELERATION = 69,
 };
 
 enum {
@@ -291,6 +294,19 @@ enum {
     OS_DESKTOP_POINTER_STYLE_COUNT = 2,
 };
 
+/* Opt-in pointer acceleration. OFF keeps the exact linear pointer-speed scale
+ * and its fractional remainder. ON applies one bounded, speed-based factor
+ * shared by both axes to the raw motion before the pointer-speed scale:
+ * 1.0x at or below 1000 px/s, rising linearly to 2.0x at or above 5000 px/s.
+ * Zero motion, zero elapsed time and non-monotonic timestamps use 1.0x. */
+enum {
+    OS_DESKTOP_POINTER_ACCELERATION_OFF = 0,
+    OS_DESKTOP_POINTER_ACCELERATION_ON = 1,
+    OS_DESKTOP_POINTER_ACCELERATION_DEFAULT =
+        OS_DESKTOP_POINTER_ACCELERATION_OFF,
+    OS_DESKTOP_POINTER_ACCELERATION_COUNT = 2,
+};
+
 enum {
     OS_DESKTOP_STATUS_OK = 0,
     OS_DESKTOP_STATUS_INVALID = 1,
@@ -460,6 +476,8 @@ enum {
  *   SET_DOUBLE_CLICK_TIME: data[1] = 250, 500, 750 or 1000 ms
  *   GET_POINTER_STYLE: no remaining arguments
  *   SET_POINTER_STYLE: data[1] = OS_DESKTOP_POINTER_STYLE_*
+ *   GET_POINTER_ACCELERATION: no remaining arguments
+ *   SET_POINTER_ACCELERATION: data[1] = OS_DESKTOP_POINTER_ACCELERATION_*
  *   GET_WINDOW_SNAP_DISTANCE: no arguments
  *   SET_WINDOW_SNAP_DISTANCE: data[1] = capture distance in pixels, 0 disables.
  *                            Settings only. Release distance is twice capture.
@@ -519,6 +537,7 @@ enum {
  *   keyboard repeat operations: data[1] = repeat rate in keys/second,
  *                               data[2] = initial delay in milliseconds
  *   pointer speed operations: data[1] = pointer motion scale in percent
+ *   pointer acceleration operations: data[1] = OS_DESKTOP_POINTER_ACCELERATION_*
  *   cursor size operations: data[1] = compositor-owned cursor size in percent
  *   GET_APP_PERMISSION: data[1] = granted user-managed permission mask,
  *                       data[2] = manifest-declared user-managed permission

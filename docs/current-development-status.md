@@ -16,7 +16,9 @@
   (the 2026-12-07 base ESP driver failed with `CherryUSB OSAL child capability
   transfer failed`), and the VirtIO runner needed mlibc staging plus a final
   `VirtioInput` profile-summary branch. Remaining: AArch64 VirtIO-input runner,
-  Settings device selection, touchpad/gestures, pointer acceleration, physical
+  Settings device selection, touchpad/gestures, pointer acceleration QEMU
+  acceptance (bounded implementation and host tests are in place, default off;
+  the scroll/primary/double-click/style save-order bug was fixed), physical
   hardware/hotplug, and an independent AArch64 xdg-decoration suite failure
   observed in the USB HID log. See
   [mouse QEMU evidence](evidence/input/20261229-mouse-qemu.md) and the
@@ -38,9 +40,11 @@
   probe. The OS run timed out at the probe with no
   `WINE_GL_PROBE`/`GL43` marker; host `GtkGLArea`/`eglMakeCurrent` warnings
   also occur in the known-good clean GL 4.3 run and are not proof of guest
-  failure. A WINEDEBUG/per-CPU-sample diagnostic launcher and clean/prewarmed
-  prefix profiles are staged but not run. No OS GPU or Windows Blender result
-  exists yet. See
+  failure. A WINEDEBUG diagnostic run loaded 51 modules, last `imm32.dll`, then
+  QMP found a user-mode spin at file offset `0x23be0`/`0x23bef` matching
+  `wineserver`'s `cancel_terminating_thread_asyncs` loop; no GL probe marker was
+  produced. A v2 launcher with counter/usleep sampling is staged but not run.
+  No OS GPU or Windows Blender result exists yet. See
   [Windows Blender diagnostics](targets/windows-blender-wine-diagnostics.md).
 - **Krita GUI:** the latest ESP2 diagnostic run was terminated after about seven
   minutes when the host QEMU display path delivered signal 1; the guest did not
