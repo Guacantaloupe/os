@@ -292,6 +292,9 @@ Compact Settings marker: absent
 Legacy Start menu marker: absent
 ```
 
+The intermediate `build/desktop-language-qemu/20261230-185733-759` data image
+was removed during the 2026-12-30 disk cleanup; the final QMP data image and
+evidence under `build/desktop-language-qemu/20261230-192655-550` are retained.
 The real Welcome window is launched through the Windows Start menu
 (Windows key, search `welcome`, Enter). The earlier isolated
 `test:wayland-welcome-autostart` client has no Desktop Session/text-input
