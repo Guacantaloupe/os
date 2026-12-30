@@ -5,6 +5,7 @@ param(
     [switch]$SnapPicker,
     [switch]$SplitResize,
     [switch]$SettingsShortcut,
+    [switch]$SettingsCompactUi,
     [switch]$NotificationShortcut,
     [switch]$FileManagerSearch,
     [switch]$AltTab
@@ -56,6 +57,9 @@ if (@([bool]$Snap, [bool]$SnapPicker, [bool]$SplitResize,
         [bool]$FileManagerSearch, [bool]$AltTab).Where({ $_ }).Count -gt 1) {
     throw 'Choose one window test.'
 }
+if ($SettingsCompactUi -and -not $SettingsShortcut) {
+    throw '-SettingsCompactUi requires -SettingsShortcut.'
+}
 $testMode = if ($AltTab) { @{} } `
     elseif ($FileManagerSearch) { @{ FileManagerSearchTest = $true } } `
     elseif ($NotificationShortcut) { @{ NotificationShortcutTest = $true } } `
@@ -68,7 +72,8 @@ $modeSwitch = if ($AltTab) { @{ AltTabOnly = $true } } else { @{ FileManagerOnly
     -CompositorImage (Join-Path $run 'desktop/os-wayland-framebuffer-demo.elf') `
     -WelcomeImage (Join-Path $run 'desktop/os-wayland-welcome.elf') `
     -InputMethodImage (Join-Path $run 'desktop/os-wayland-input-method.elf') `
-    -DataDisk $disk @modeSwitch @testMode -StageLabel "controls-$label" -WaitSeconds 240
+    -DataDisk $disk @modeSwitch @testMode -SettingsCompactUi:$SettingsCompactUi `
+    -StageLabel "controls-$label" -WaitSeconds 240
 if ($LASTEXITCODE) { throw 'Desktop window/shortcut QEMU test failed' }
 if ($AltTab) {
     Write-Output "Alt+Tab/Meta+Tab task switcher test passed. Artifacts: $run"
@@ -77,7 +82,8 @@ if ($AltTab) {
 } elseif ($NotificationShortcut) {
     Write-Output "Notification Center shortcut test passed. Artifacts: $run"
 } elseif ($SettingsShortcut) {
-    Write-Output "Settings shortcut test passed. Artifacts: $run"
+    $settingsKind = if ($SettingsCompactUi) { 'compact' } else { 'modern' }
+    Write-Output "Settings shortcut ($settingsKind) test passed. Artifacts: $run"
 } else {
     Write-Output "Native window controls test passed. Artifacts: $run"
 }

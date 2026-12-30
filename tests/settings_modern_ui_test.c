@@ -189,6 +189,9 @@ static void test_categories_and_search(void) {
     uint32_t count = os_settings_search("display", results,
                                         SETTINGS_CATEGORY_COUNT);
     assert(count > 0);
+    /* The modern QMP profile types "display" and presses Enter; the first
+       result must remain the Display category. */
+    assert(results[0] == 0);
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t position = os_settings_nav_order_position(results[i]);
         if (i) assert(position > previous);
@@ -276,9 +279,16 @@ static void test_navigation(void) {
     assert(headers == OS_SETTINGS_GROUP_COUNT);
     assert(os_settings_nav_content_height(&g_view) > (uint32_t)layout.list_h);
     assert(os_settings_nav_scroll_max(&g_view) > 0);
+    /* The modern QEMU acceptance profile drives these exact 960x620 client
+       coordinates. Keep them locked to the shared layout code. */
+    assert(layout.nav_w == 326);
+    assert(layout.list_x == 28 && layout.list_y == 152);
+    assert(layout.list_h == 440 && layout.list_w == 302);
+    assert(layout.search_x + layout.search_w / 2 == 179);
+    assert(layout.search_y + layout.search_h / 2 == 116);
 
     g_view.nav_scroll = os_settings_nav_scroll_for_selection(&g_view, 0);
-    assert(g_view.nav_scroll > 0);
+    assert(g_view.nav_scroll == 600);
     count = os_settings_nav_rows_build(&g_view, rows, OS_SETTINGS_NAV_ROWS_MAX);
     int found = 0;
     for (uint32_t i = 0; i < count; ++i) {
@@ -292,6 +302,29 @@ static void test_navigation(void) {
             layout.list_x + 100, top + (int32_t)rows[i].height / 2, &arg);
         assert(command == OS_SETTINGS_CMD_SELECT_CATEGORY);
         assert(arg == 0);
+        found = 1;
+        break;
+    }
+    assert(found);
+
+    /* Scroll 824 (four 56-px steps from the initial 600) brings Theme to
+       y=528..584. The QMP profile drives the wheel to this state using
+       runtime scroll markers so a dropped input event cannot pick the wrong
+       row. */
+    g_view.nav_scroll = 600 + 4 * 56;
+    assert(g_view.nav_scroll <= os_settings_nav_scroll_max(&g_view));
+    count = os_settings_nav_rows_build(&g_view, rows, OS_SETTINGS_NAV_ROWS_MAX);
+    found = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (rows[i].kind != 1 || rows[i].category != 4) continue;
+        int32_t top = layout.list_y + rows[i].y - (int32_t)g_view.nav_scroll;
+        assert(top == 528);
+        assert(rows[i].height == 56);
+        assert(top + (int32_t)rows[i].height == 584);
+        int32_t arg = 0;
+        os_settings_command_t command = os_settings_modern_pointer(&g_view,
+            layout.list_x + 100, top + (int32_t)rows[i].height / 2, &arg);
+        assert(command == OS_SETTINGS_CMD_SELECT_CATEGORY && arg == 4);
         found = 1;
         break;
     }

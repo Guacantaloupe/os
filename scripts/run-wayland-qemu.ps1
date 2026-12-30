@@ -23,6 +23,8 @@ param(
     [switch]$TitlebarDoubleClickTest,
     [switch]$WindowsKeyTest,
     [switch]$SettingsShortcutTest,
+    [switch]$SettingsModernTest,
+    [switch]$SettingsCompactUi,
     [switch]$NotificationShortcutTest,
     [switch]$DesktopSession,
     [switch]$SessionLockTest,
@@ -102,6 +104,7 @@ param(
     [string]$AudioBackend = 'none',
     [switch]$VirtioVgaFramebuffer,
     [switch]$ShowDisplay,
+    [switch]$StageOnly,
     [switch]$DebugFaultCpu
 )
 $ErrorActionPreference = 'Stop'
@@ -150,6 +153,15 @@ if ($WindowsKeyTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
 }
 if ($SettingsShortcutTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
     throw '-SettingsShortcutTest requires -FileManagerOnly and -DataDisk.'
+}
+if ($SettingsModernTest -and (-not $FileManagerOnly -or
+    -not $DesktopShellBootTest -or -not $DataDisk -or
+    $DesktopFilesTest -or $DesktopFilesResumeTest -or $DesktopFilesRemovedTest -or
+    $DesktopIconsTest -or $DesktopIconsResumeTest -or $DesktopIconsRemovedTest)) {
+    throw '-SettingsModernTest requires -FileManagerOnly, -DesktopShellBootTest, -DataDisk and no desktop file/icon phase.'
+}
+if ($SettingsModernTest -and $SettingsCompactUi) {
+    throw '-SettingsModernTest cannot be combined with -SettingsCompactUi.'
 }
 if ($NotificationShortcutTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
     throw '-NotificationShortcutTest requires -FileManagerOnly and -DataDisk.'
@@ -858,7 +870,9 @@ if ($PointerSpeedOnly) {
 # Legacy Settings acceptance drives the old compact layout with window
 # coordinates and keyboard tab/arrow navigation. Boot images for those tests
 # carry a marker so App Manager appends --compact-settings-ui. Normal images
-# and normal launches keep the modern default UI.
+# and normal launches keep the modern default UI. -SettingsCompactUi forces
+# the marker for an explicit compact-only regression such as
+# -SettingsShortcutTest; it is never needed for ordinary launches.
 $legacySettingsLayout = @(
     $AppLaunchOnly, $PointerSpeedOnly,
     $DefaultHandlersTest, $DefaultHandlersResumeTest,
@@ -869,7 +883,7 @@ $legacySettingsLayout = @(
     $WindowSnapSettingsTest, $WindowSnapSettingsResumeTest,
     $AccentTest, $AccentResumeTest
 ).Where({ $_ }).Count -gt 0
-if ($legacySettingsLayout -and
+if (($legacySettingsLayout -or $SettingsCompactUi) -and
     $templateLines -notcontains 'module_string: test:settings-compact-ui') {
     $settingsMarker = Join-Path $bootRoot 'settings-compact-ui.marker'
     [IO.File]::WriteAllBytes($settingsMarker,
@@ -1029,6 +1043,24 @@ if ($DebugFaultCpu) {
 $quoted = foreach ($argument in $arguments) {
     if ($argument -notmatch '[\s"]') { $argument; continue }
     '"' + ($argument -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+if ($StageOnly) {
+    Write-Output "ESP staged: $bootRoot"
+    Write-Output "Profile: $profile"
+    Write-Output "Kernel image: $(Join-Path $bootRoot 'kernel.elf')"
+    Write-Output "Compositor image: $(Join-Path $bootRoot 'os-wayland-framebuffer-demo.elf')"
+    Write-Output "Welcome image: $(Join-Path $bootRoot 'os-wayland-welcome.elf')"
+    Write-Output "Input method image: $(Join-Path $bootRoot 'os-wayland-input-method.elf')"
+    Write-Output "Data disk: $dataDiskPath"
+    Write-Output "Serial log: $log"
+    if ($templateLines -contains 'module_string: test:settings-compact-ui') {
+        Write-Output 'Compact Settings marker: present'
+    } else {
+        Write-Output 'Compact Settings marker: absent'
+    }
+    Write-Output "QEMU executable: $qemu"
+    Write-Output "QEMU command: $qemu $($quoted -join ' ')"
+    exit 0
 }
 $start = [Diagnostics.ProcessStartInfo]::new($qemu)
 $start.WorkingDirectory = $repoRoot
@@ -1695,6 +1727,75 @@ function Send-QmpRelativeMove([int]$port, [int]$dx, [int]$dy,
         Start-Sleep -Milliseconds 120
     }
 }
+function Send-QmpPointerMove([int]$port, [int]$pointerX, [int]$pointerY,
+                             [int]$targetX, [int]$targetY, [string]$name) {
+    $deltaX = $targetX - $pointerX
+    $deltaY = $targetY - $pointerY
+    while ($deltaX -ne 0 -or $deltaY -ne 0) {
+        $stepX = [Math]::Max(-100, [Math]::Min(100, $deltaX))
+        $stepY = [Math]::Max(-100, [Math]::Min(100, $deltaY))
+        $events = @()
+        if ($stepX -ne 0) {
+            $events += @{ type = 'rel'; data = @{ axis = 'x'; value = $stepX } }
+        }
+        if ($stepY -ne 0) {
+            $events += @{ type = 'rel'; data = @{ axis = 'y'; value = $stepY } }
+        }
+        Send-QmpEvents $port $events "$name-motion-$([Guid]::NewGuid().ToString('N'))"
+        $deltaX -= $stepX
+        $deltaY -= $stepY
+        Start-Sleep -Milliseconds 100
+    }
+    Start-Sleep -Milliseconds 300
+    $script:lastQmpPointerX = $targetX
+    $script:lastQmpPointerY = $targetY
+}
+function Send-QmpWheelButton([int]$port, [string]$button, [string]$name) {
+    Send-QmpEvents $port @(
+        @{ type = 'btn'; data = @{ down = $true; button = $button } }
+    ) "$name-down"
+    Start-Sleep -Milliseconds 80
+    Send-QmpEvents $port @(
+        @{ type = 'btn'; data = @{ down = $false; button = $button } }
+    ) "$name-up"
+    Start-Sleep -Milliseconds 120
+}
+function Get-SettingsWindowBounds([string]$path) {
+    $text = Read-SerialLog $path
+    $boundsMatches = [regex]::Matches($text,
+        'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $boundsMatches.Count) {
+        throw "System Settings window bounds were not logged in $path"
+    }
+    $match = $boundsMatches[$boundsMatches.Count - 1]
+    return [pscustomobject]@{
+        X = [int]$match.Groups[1].Value
+        Y = [int]$match.Groups[2].Value
+        Width = [int]$match.Groups[3].Value
+        Height = [int]$match.Groups[4].Value
+    }
+}
+function Get-SettingsModernNavScroll([string]$path) {
+    $text = Read-SerialLog $path
+    $scrollMatches = [regex]::Matches($text,
+        'Settings modern nav scroll=(\d+)')
+    if (-not $scrollMatches.Count) { return -1 }
+    return [int]$scrollMatches[$scrollMatches.Count - 1].Groups[1].Value
+}
+function Save-SettingsModernWindowSnapshot([int]$port, [string]$pathPrefix,
+                                           [string]$suffix, [int]$x, [int]$y,
+                                           [int]$width, [int]$height) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $full = "$pathPrefix.$suffix.ppm"
+    $window = "$pathPrefix.$suffix-window.ppm"
+    Save-QemuDisplaySnapshot -Port $port -Path $full
+    $crop = Join-Path $PSScriptRoot '..\tests\settings_modern_window_snapshot.py'
+    & python $crop $full $window $x $y $width $height
+    if ($LASTEXITCODE) {
+        throw "Modern Settings window crop failed for $window"
+    }
+    Write-Output "Modern Settings screenshot: $window (full display $full)"
+}
 function Send-QmpPointerHome([int]$port, [int]$width, [int]$height,
                              [string]$name) {
     if ($width -le 0 -or $height -le 0) { throw 'Pointer home needs a valid screen size.' }
@@ -1954,6 +2055,16 @@ function Wait-SessionLockMarker([string]$path, [string]$marker, [int]$count = 1)
     }
     throw "Timed out waiting for $marker in $path"
 }
+function Wait-SessionLockRegex([string]$path, [string]$pattern, [int]$count = 1) {
+    $until = [DateTime]::UtcNow.AddSeconds(180)
+    while ([DateTime]::UtcNow -lt $until) {
+        $text = Read-SerialLog $path
+        if ($text.Contains('KERNEL PANIC')) { throw "Kernel panic; inspect $path" }
+        if ([regex]::Matches($text, $pattern).Count -ge $count) { return }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Timed out waiting for regex '$pattern' in $path"
+}
 function Send-QmpSessionLock([int]$port) {
     Send-QmpEvents $port @(
         @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'meta_l' } } },
@@ -2024,6 +2135,189 @@ function Test-QmpSettingsShortcut([int]$port, [string]$path) {
     Wait-SessionLockMarker $path 'app-manager: launched org.os.system.settings instance' ($managerBefore + 1)
     Wait-SessionLockMarker $path 'Settings keyboard focus entered' ($focusBefore + 1)
     Write-Output 'Settings shortcut (Meta+I) PASS.'
+}
+function Test-QmpSettingsModern([int]$port, [string]$path) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $serial = Read-SerialLog $path
+    $screen = [regex]::Match($serial,
+        'Wayland compositor service ready at /os-wayland-0 width=(\d+) height=(\d+)')
+    if (-not $screen.Success) {
+        throw "Modern Settings test could not read the screen size from $path"
+    }
+    $screenWidth = [int]$screen.Groups[1].Value
+    $screenHeight = [int]$screen.Groups[2].Value
+
+    Wait-SessionLockMarker $path 'Desktop shortcut Settings default added slot=' 1
+    $firstRunLog = Read-SerialLog $path
+    $firstRun = [regex]::Match($firstRunLog,
+        'Desktop shortcut Settings default added slot=(\d+)')
+    if (-not $firstRun.Success) {
+        throw 'The first-run Settings desktop shortcut marker was invalid.'
+    }
+    $settingsSlot = [int]$firstRun.Groups[1].Value
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.settings-modern-desktop.ppm"
+    Write-Output "Modern Settings first-run desktop icon present at slot $settingsSlot; snapshot $path.settings-modern-desktop.ppm"
+
+    $before = Read-SerialLog $path
+    $launchedBefore = ([regex]::Matches($before, 'Global shortcut Settings launched')).Count
+    $managerBefore = ([regex]::Matches($before,
+        [regex]::Escape('app-manager: launched org.os.system.settings instance'))).Count
+    $focusBefore = ([regex]::Matches($before, 'Settings keyboard focus entered')).Count
+    $modernBefore = ([regex]::Matches($before, 'Settings modern UI ready:')).Count
+    $firstFrameBefore = ([regex]::Matches($before,
+        'Settings modern first frame:')).Count
+    $boundsBefore = ([regex]::Matches($before,
+        'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\) bounds')).Count
+    Send-QmpShortcutChord $port 'i'
+    Wait-SessionLockMarker $path 'Global shortcut Settings launched' ($launchedBefore + 1)
+    Wait-SessionLockMarker $path 'app-manager: launched org.os.system.settings instance' ($managerBefore + 1)
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered' ($focusBefore + 1)
+    Wait-SessionLockMarker $path 'Settings modern UI ready:' ($modernBefore + 1)
+    Wait-SessionLockMarker $path 'Settings modern first frame:' ($firstFrameBefore + 1)
+    Wait-SessionLockRegex $path 'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' ($boundsBefore + 1)
+
+    $current = Read-SerialLog $path
+    $modern = [regex]::Match($current,
+        'Settings modern UI ready: window=(\d+)x(\d+) layout=(two-pane|single-pane)')
+    if (-not $modern.Success -or
+        [int]$modern.Groups[1].Value -ne 960 -or
+        [int]$modern.Groups[2].Value -ne 620 -or
+        $modern.Groups[3].Value -ne 'two-pane') {
+        throw 'Modern Settings did not start as a 960x620 two-pane window.'
+    }
+    $firstFrame = [regex]::Match($current,
+        'Settings modern first frame: nav_scroll=(\d+) selected=(\d+)')
+    if (-not $firstFrame.Success -or
+        [int]$firstFrame.Groups[1].Value -ne 600 -or
+        [int]$firstFrame.Groups[2].Value -ne 0) {
+        throw "Modern Settings first frame did not select Display at nav_scroll 600: $($firstFrame.Value)"
+    }
+    $bounds = Get-SettingsWindowBounds $path
+    if ($bounds.Width -ne 960 -or $bounds.Height -ne 620) {
+        throw "Modern Settings window bounds were $($bounds.Width)x$($bounds.Height), expected 960x620."
+    }
+    $launches = [regex]::Matches($current,
+        'app-manager: launched org\.os\.system\.settings instance (\d+)')
+    if (-not $launches.Count) {
+        throw 'The Settings app-manager launch did not report an instance id.'
+    }
+    $settingsInstance = [int]$launches[$launches.Count - 1].Groups[1].Value
+    Save-SettingsModernWindowSnapshot $port $path 'settings-modern-launch' $bounds.X $bounds.Y $bounds.Width $bounds.Height
+
+    # The host layout test locks these local coordinates: at 960x620 the
+    # initially selected Display row starts with nav_scroll=600, and scroll
+    # 824 places the Theme row at y=528..584.  Drive the wheel against the
+    # app's runtime scroll markers so a dropped QMP wheel event is retried
+    # instead of silently clicking the wrong navigation row.
+    Send-QmpPointerHome $port $screenWidth $screenHeight 'settings-modern-home'
+    Send-QmpPointerMove $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 200) ($bounds.Y + 300) 'settings-modern-nav-hover'
+    Start-Sleep -Milliseconds 500
+    $targetScroll = 824
+    $wheelEvents = 0
+    $wheelDeadline = [DateTime]::UtcNow.AddSeconds(60)
+    while ($wheelEvents -lt 48 -and [DateTime]::UtcNow -lt $wheelDeadline) {
+        $scroll = Get-SettingsModernNavScroll $path
+        if ($scroll -lt 0) {
+            throw 'Modern Settings did not publish a navigation scroll marker.'
+        }
+        if ($scroll -eq $targetScroll) {
+            # Let any already-queued axis event settle before deciding that
+            # the target is stable.
+            Start-Sleep -Milliseconds 400
+            if ((Get-SettingsModernNavScroll $path) -eq $targetScroll) { break }
+            $scroll = Get-SettingsModernNavScroll $path
+        }
+        $button = if ($scroll -lt $targetScroll) { 'wheel-down' } else { 'wheel-up' }
+        $markerCount = ([regex]::Matches((Read-SerialLog $path),
+            'Settings modern nav scroll=')).Count
+        Send-QmpWheelButton $port $button "settings-modern-wheel-$wheelEvents"
+        $wheelEvents++
+        $markerDeadline = [DateTime]::UtcNow.AddSeconds(2)
+        while ([DateTime]::UtcNow -lt $markerDeadline) {
+            $markerCountNow = ([regex]::Matches((Read-SerialLog $path),
+                'Settings modern nav scroll=')).Count
+            if ($markerCountNow -gt $markerCount) { break }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    $finalScroll = Get-SettingsModernNavScroll $path
+    if ($finalScroll -ne $targetScroll) {
+        throw "Modern Settings nav wheel target $targetScroll was not reached (scroll=$finalScroll, events=$wheelEvents)."
+    }
+    Write-Output "Modern Settings nav wheel PASS: scroll=$finalScroll after $wheelEvents wheel events."
+    $themeBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Settings category opened index=4 page=16')).Count
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 128) ($bounds.Y + 556) 'settings-modern-theme-click'
+    Wait-SessionLockMarker $path 'Settings category opened index=4 page=16' ($themeBefore + 1)
+    Start-Sleep -Milliseconds 400
+    Save-SettingsModernWindowSnapshot $port $path 'settings-modern-theme' $bounds.X $bounds.Y $bounds.Width $bounds.Height
+
+    $displayBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Settings category opened index=0 page=9')).Count
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 179) ($bounds.Y + 116) 'settings-modern-search-click'
+    foreach ($key in @('d', 'i', 's', 'p', 'l', 'a', 'y')) {
+        Send-QmpKeyTap $port $key 'settings-modern-search'
+    }
+    Send-QmpKeyTap $port 'ret' 'settings-modern-search-enter'
+    Wait-SessionLockMarker $path 'Settings category opened index=0 page=9' ($displayBefore + 1)
+    Start-Sleep -Milliseconds 400
+    Save-SettingsModernWindowSnapshot $port $path 'settings-modern-display' $bounds.X $bounds.Y $bounds.Width $bounds.Height
+
+    Send-QmpAltF4 $port
+    Wait-SessionLockMarker $path "Wayland app window surface resource reclaimed instance=$settingsInstance" 1
+    Start-Sleep -Milliseconds 500
+
+    $afterClose = Read-SerialLog $path
+    $launchCountBefore = ([regex]::Matches($afterClose,
+        'app-manager: launched org\.os\.system\.settings instance')).Count
+    $focusBefore = ([regex]::Matches($afterClose, 'Settings keyboard focus entered')).Count
+    $modernBefore = ([regex]::Matches($afterClose, 'Settings modern UI ready:')).Count
+    $firstFrameBefore = ([regex]::Matches($afterClose,
+        'Settings modern first frame:')).Count
+    $boundsBefore = ([regex]::Matches($afterClose,
+        'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\) bounds')).Count
+    $entryOpenBefore = ([regex]::Matches($afterClose,
+        'Desktop shortcut opened entry=3')).Count
+    $columns = [int][Math]::Floor(($screenWidth - 16) / 88)
+    if ($columns -lt 1) {
+        throw 'Modern Settings test could not calculate the desktop icon grid.'
+    }
+    $iconX = 12 + ($settingsSlot % $columns) * 88 + 40
+    $iconY = 8 + [int][Math]::Floor($settingsSlot / $columns) * 96 + 44
+    Send-QmpPointerHome $port $screenWidth $screenHeight 'settings-modern-reopen-home'
+    Send-QmpPointerMove $port $script:lastQmpPointerX $script:lastQmpPointerY $iconX $iconY 'settings-modern-reopen-hover'
+    Send-QmpDoubleClick $port $script:lastQmpPointerX $script:lastQmpPointerY $iconX $iconY 'settings-modern-reopen-double'
+    Wait-SessionLockMarker $path 'Desktop shortcut opened entry=3' ($entryOpenBefore + 1)
+    Wait-SessionLockMarker $path 'app-manager: launched org.os.system.settings instance' ($launchCountBefore + 1)
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered' ($focusBefore + 1)
+    Wait-SessionLockMarker $path 'Settings modern UI ready:' ($modernBefore + 1)
+    Wait-SessionLockMarker $path 'Settings modern first frame:' ($firstFrameBefore + 1)
+    Wait-SessionLockRegex $path 'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' ($boundsBefore + 1)
+
+    $reopened = Read-SerialLog $path
+    $reopenLaunches = [regex]::Matches($reopened,
+        'app-manager: launched org\.os\.system\.settings instance (\d+)')
+    $reopenInstance = [int]$reopenLaunches[$reopenLaunches.Count - 1].Groups[1].Value
+    if ($reopenInstance -eq $settingsInstance) {
+        throw 'The Settings instance id did not change after closing and reopening.'
+    }
+    $reopenFrames = [regex]::Matches($reopened,
+        'Settings modern first frame: nav_scroll=(\d+) selected=(\d+)')
+    if (-not $reopenFrames.Count) {
+        throw 'The reopened Settings window did not publish a first-frame marker.'
+    }
+    $reopenFrame = $reopenFrames[$reopenFrames.Count - 1]
+    if ([int]$reopenFrame.Groups[1].Value -ne 600 -or
+        [int]$reopenFrame.Groups[2].Value -ne 0) {
+        throw "Reopened Settings window did not select Display at nav_scroll 600: $($reopenFrame.Value)"
+    }
+    $reopenBounds = Get-SettingsWindowBounds $path
+    if ($reopenBounds.Width -ne 960 -or $reopenBounds.Height -ne 620) {
+        throw "Reopened Settings window bounds were $($reopenBounds.Width)x$($reopenBounds.Height), expected 960x620."
+    }
+    Save-SettingsModernWindowSnapshot $port $path 'settings-modern-reopen' $reopenBounds.X $reopenBounds.Y $reopenBounds.Width $reopenBounds.Height
+
+    Write-Output "Modern Settings QMP acceptance PASS (instance $settingsInstance -> $reopenInstance); serial log: $path"
 }
 function Test-QmpNotificationShortcut([int]$port, [string]$path) {
     $before = Read-SerialLog $path
@@ -4085,6 +4379,7 @@ $sdlPassed = $false
     $keyboardLockInjected = $false
     $fileManagerLaunchInjected = $false
     $fileManagerTestPassed = $false
+    $settingsModernPassed = $false
     $sessionLockResumePassed = $false
     $dockClickInjected = $false
     $dockClickPassed = $false
@@ -4285,6 +4580,11 @@ $sdlPassed = $false
                         'remove'
                     } else { 'removed' }
                     Test-QmpDesktopIcons $qmpPort $log $phase
+                    $fileManagerTestPassed = $true
+                    $waylandPassed = $true
+                } elseif ($SettingsModernTest) {
+                    Test-QmpSettingsModern $qmpPort $log
+                    $settingsModernPassed = $true
                     $fileManagerTestPassed = $true
                     $waylandPassed = $true
                 } elseif ($DesktopShellBootTest) { Test-QmpDesktopShellBoot $qmpPort $log }
@@ -5370,6 +5670,9 @@ $sdlPassed = $false
     } elseif ($SettingsShortcutTest) {
         if (-not $fileManagerTestPassed) { throw "Settings shortcut acceptance failed; inspect $log" }
         Write-Output "Settings shortcut (Meta+I) QEMU acceptance passed; serial log: $log"
+    } elseif ($SettingsModernTest) {
+        if (-not $settingsModernPassed) { throw "Modern Settings acceptance failed; inspect $log" }
+        Write-Output "Modern Settings QEMU acceptance passed; serial log: $log"
     } elseif ($NotificationShortcutTest) {
         if (-not $fileManagerTestPassed) { throw "Notification Center shortcut acceptance failed; inspect $log" }
         Write-Output "Notification Center shortcut (Meta+A) QEMU acceptance passed; serial log: $log"

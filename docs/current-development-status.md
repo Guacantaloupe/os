@@ -334,7 +334,10 @@ OS 已具备可启动的双架构内核、用户态服务、基础图形桌面�
 
 - Settings 默认窗口改为 960x620（最小 640x440；宽度不足 840 时切换单栏），使用 Android Settings 风格的 11 组分栏导航、彩色圆形图标、搜索、页标题/说明/可用性标签、Fluent 2 卡片和原有全部设置操作；未实现类别显示不可用原因。目录、`org.os.system.settings` 身份、Dock/Start/Meta+I 路径保持不变，首次运行桌面增加 Settings 快捷方式（不改 File Manager 图标和桌面文件位置；已保存布局不改写）。
 - 回归兼容：默认不传 `--compact-settings-ui`；x86-64 与 AArch64 runner 为依赖旧 Settings 坐标/键盘的测试创建 `test:settings-compact-ui` boot 标记，App Manager 仅对该标记下的 Settings 追加兼容参数。普通用户启动不受影响。
-- 本轮验证：`scripts/test-settings-modern-ui-host.ps1` 通过；x86-64/AArch64 的 compositor、Settings/Welcome 和输入法目标构建通过；`app_manager.c` 双内核目标编译通过；runner 语法解析通过。因 QEMU 正被 Krita 长测占用，本轮未运行任何 QEMU，故现代 Settings 窗口映射、真实点击/滚动/触屏/键盘交互和 AArch64 运行时验收仍待下一轮；本轮也未重新链接完整内核镜像。证据见 [settings-modern-ui](evidence/settings-modern-ui/20261229-host.md)。
+- 宿主/构建验证：`scripts/test-settings-modern-ui-host.ps1` 通过；x86-64/AArch64 的 compositor、Settings/Welcome 和输入法目标构建通过；`app_manager.c` 双内核目标编译通过；runner 语法解析通过。证据见 [settings-modern-ui](evidence/settings-modern-ui/20261229-host.md)。
+- 2026-12-30 QEMU 验收通过：`scripts/test-settings-modern-qemu.ps1` 报告 `Modern Settings QMP acceptance PASS (instance 2 -> 3)`。验证了首次运行 Settings 桌面图标（slot 1）、Meta+I 启动、960x620 two-pane 窗口、初始 `nav_scroll=600 selected=0`、滚轮到 824、Theme 页面、搜索 `display` 并打开 Display、Alt+F4 关闭并回收 surface、通过桌面图标重开新实例（instance 2→3）。QEMU 产物：`build/wayland-file-manager-settings-modern-20261230-051055-990-esp`、fresh `/data` `build/settings-modern-qemu/20261230-051055-990/data-gpt.img`、串口日志 `build/qemu-x86-wayland-file-manager-settings-modern-20261230-051055-990.log`。证据、命令和运行时截图见 [QEMU pass](evidence/settings-modern-ui/20261230-qemu-pass.md)。
+- 2026-12-30 首帧/导航滚动修复：首轮 QMP 运行发现 xdg configure 期间提交的第一帧可能停在未选中的导航顶部，固定四次 wheel-down 后点击落到 `index=1 page=255`。已改为在初始刷新和 `ensure_visible` 完成前不提交第一帧，并新增 `Settings modern first frame: nav_scroll=... selected=...`、`Settings modern nav scroll=...` 运行时标记；QMP 测试等待 first-frame 标记、断言 `nav_scroll=600 selected=0`，并按运行时滚动标记把 wheel 推进到稳定 824 后再点击锁定坐标。修复后的复跑已通过，详见 [首帧/导航滚动修复](evidence/settings-modern-ui/20261230-qemu-scroll-fix.md)。
+- 仍待完成：compact 旧界面路径的运行时回归（StageOnly ESP 和启动标记已准备好但 QEMU 未逐项运行）、AArch64 现代 Settings 运行时、触控/实体键盘、逐控件焦点遍历、搜索框 IME 和辅助功能。
 
 ## 建议开发顺序
 

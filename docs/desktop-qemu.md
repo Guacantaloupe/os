@@ -28,6 +28,21 @@ injects Meta+I after File Manager focus and waits for the app-manager Settings
 launch, the Settings window, and Settings keyboard focus. The base ESP must
 contain Win32 smoke modules that match the current kernel.
 
+The modern Settings application has its own QMP acceptance profile:
+`scripts/test-settings-modern-qemu.ps1` (or
+`scripts/run-wayland-qemu.ps1 -FileManagerOnly -DesktopShellBootTest
+-SettingsModernTest` with a fresh data disk). It confirms the first-run
+Settings desktop shortcut, opens Settings with Meta+I, checks the 960x620
+two-pane window, the initial `Settings modern first frame: nav_scroll=600
+selected=0` marker, wheel/navigation/search behavior (using runtime
+`Settings modern nav scroll=...` markers), Display and Theme pages, Alt+F4
+close plus desktop-shortcut reopen, and saves cropped client-window QMP
+captures next to the serial log. Use `-StageOnly` on the wrapper to build and
+verify the ESP and print the exact QEMU command without starting QEMU. The
+compact acceptance path is unchanged; `-SettingsCompactUi` forces the compact
+marker for an explicit regression such as
+`-FileManagerOnly -SettingsShortcutTest -SettingsCompactUi`.
+
 The Meta+A Notification Center shortcut also has a focused QEMU acceptance
 profile:
 `scripts/run-wayland-qemu.ps1 -FileManagerOnly -NotificationShortcutTest` with

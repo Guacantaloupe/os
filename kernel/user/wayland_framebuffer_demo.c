@@ -38713,9 +38713,13 @@ int main(int argc, char **argv) {
                 ++slot;
             if (slot < DESKTOP_ICON_SLOTS) {
                 next.entries[slot] = OS_APP_ENTRY_SETTINGS;
-                if (desktop_icon_seal(&next) == 0 &&
-                    desktop_icons_commit(&g_compositor, &next) != 0)
-                    g_compositor.desktop_icons = next;
+                if (desktop_icon_seal(&next) == 0) {
+                    int committed = desktop_icons_commit(&g_compositor, &next);
+                    if (committed != 0) g_compositor.desktop_icons = next;
+                    printf("Desktop shortcut Settings default added slot=%u%s\n",
+                           slot, committed == 0 ? "" : " (volatile)");
+                    fflush(stdout);
+                }
             }
         }
         int pins_status = desktop_dock_pins_load(&g_compositor);

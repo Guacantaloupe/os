@@ -339,6 +339,7 @@ struct welcome_app {
     int settings_category_controls;
     int settings_compact_ui;
     int settings_modern_ui;
+    int settings_modern_start_pending;
     int settings_pane;
     int settings_search_active;
     uint32_t settings_nav_scroll;
@@ -7113,6 +7114,9 @@ static void welcome_settings_modern_ensure_visible(welcome_app_t *app) {
     welcome_settings_modern_fill_view(app, &view);
     app->settings_nav_scroll = os_settings_nav_scroll_for_selection(
         &view, app->settings_nav_scroll);
+    printf("Settings modern nav scroll=%u selected=%u source=ensure\n",
+           app->settings_nav_scroll, app->settings_selected_category);
+    fflush(stdout);
 }
 
 static void welcome_settings_modern_paint(welcome_app_t *app) {
@@ -7160,6 +7164,7 @@ static void welcome_settings_modern_start(welcome_app_t *app) {
     app->settings_search[0] = '\0';
     app->settings_search_selected = 0;
     welcome_settings_modern_show(app, 0);
+    app->settings_modern_start_pending = 0;
 }
 
 static uint32_t welcome_settings_permission_capability(int32_t permission) {
@@ -7647,6 +7652,10 @@ static void welcome_settings_modern_wheel(welcome_app_t *app, int direction) {
         if (next < 0) next = 0;
         if ((uint64_t)next > maximum) next = maximum;
         app->settings_nav_scroll = (uint32_t)next;
+        printf("Settings modern nav scroll=%u selected=%u source=wheel direction=%d pointer=%d,%d\n",
+               app->settings_nav_scroll, app->settings_selected_category,
+               direction, pointer_x, pointer_y);
+        fflush(stdout);
         return;
     }
     if (layout.content_visible) {
@@ -8607,6 +8616,22 @@ static void welcome_draw_fluent2_system_ram_ring(welcome_app_t *app) {
 
 static void welcome_paint(welcome_app_t *app) {
     static int light_mode_reported;
+    static int settings_ui_reported;
+    if (app->settings_mode && !settings_ui_reported) {
+        if (app->settings_modern_ui) {
+            printf("Settings modern UI ready: window=%ux%u layout=%s\n",
+                   app->width, app->height,
+                   app->width >= 840U ? "two-pane" : "single-pane");
+            printf("Settings modern first frame: nav_scroll=%u selected=%u\n",
+                   app->settings_nav_scroll,
+                   app->settings_selected_category);
+        } else {
+            printf("Settings compact UI ready: window=%ux%u\n",
+                   app->width, app->height);
+        }
+        fflush(stdout);
+        settings_ui_reported = 1;
+    }
     if (welcome_light_mode(app) && !light_mode_reported) {
         const char *mode = app->settings_mode ? "Settings" :
             app->file_manager_mode ? "File Manager" :
@@ -10528,6 +10553,7 @@ static int welcome_resize_buffer(welcome_app_t *app, uint32_t width,
 }
 
 static void welcome_present(welcome_app_t *app) {
+    if (app->settings_modern_start_pending) return;
     if (!app->surface || !app->buffer || !app->configured) return;
     if (app->buffer->busy) {
         app->dirty = 1;
@@ -13258,6 +13284,10 @@ int main(int argc, char **argv) {
         }
     }
     app.settings_modern_ui = app.settings_mode && !app.settings_compact_ui;
+    /* An initial xdg configure can arrive before the Settings startup
+       refresh and category selection.  Do not publish that first frame:
+       it would show an unselected navigation list and stale page data. */
+    app.settings_modern_start_pending = app.settings_modern_ui;
     if (app.settings_mode && app.driver_control_endpoint_handle < 0) {
         printf("Settings: driver-control capability is missing\n");
         return 2;
