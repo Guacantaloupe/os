@@ -112,10 +112,55 @@ previously turned the successful in-loop VirtIO marker state into a final
 QEMU's `virtio-mouse-pci` HID device does not emit `REL_HWHEEL`, and the VirtIO
 profile only sends motion, left click and a vertical wheel. The driver also
 maps side/extra buttons and horizontal wheel, and the host tests cover them, but
-they are not end-to-end QEMU evidence. The AArch64 Wayland runner now has a
-`-VirtioInput` profile; its QEMU runtime evidence is still pending. See the
+they are not end-to-end QEMU evidence. The AArch64 `-VirtioInput` runtime now
+passes as well; see the next section. See the
 [VirtIO-input pointer backend](../../virtio-input-pointer.md) for the AArch64
 command and marker set.
+
+## AArch64 VirtIO-input mouse (retry passed)
+
+Command (2026-12-29 local, current HEAD at the time):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-aarch64-wayland-qemu.ps1 `
+  -VirtioInput -WaitSeconds 240 -StageLabel virtioinput-retry `
+  -BaseEsp build/esp-aarch64-usbhid `
+  -KernelImage build/isolated-aarch64-virtio-input-kernel/kernel.elf
+```
+
+Serial log: `build/qemu-aarch64-wayland-virtioinput-retry.log` (QEMU stderr
+capture alongside as `...retry.stderr.log`). The run completed with:
+
+```text
+virtio-input: pointer ready = 64
+virtio-input: pointer motion delivered
+virtio-input: pointer button delivered
+Wayland AArch64 serial mouse enter/motion/click PASS
+Wayland AArch64 virtio-input wheel smoke ready
+virtio-input: pointer wheel delivered
+Wayland AArch64 virtio-input vertical-wheel PASS
+Wayland AArch64 pointer cursor role/serial/render/hide PASS
+AArch64 Wayland VirtIO-input relative-mouse and vertical-wheel QEMU acceptance passed
+```
+
+The first attempt at the same profile failed with a zero-byte serial log and
+`CPUs=1, SMP=False, Wayland=False`, which initially looked like a kernel/ESP
+boot failure. The runner created the `uart0` socket with `server=on,wait=on`
+but the serial-client connect condition omitted `$VirtioInput`; QEMU waited for
+a client that was never connected. The runner now includes `$VirtioInput` in
+the connect condition and drains/captures QEMU stderr to
+`<serial-log>.stderr.log`. The AArch64 isolated kernel was rebuilt from the
+current sources for the retry.
+
+Artifacts: `build/isolated-aarch64-virtio-input-kernel/kernel.elf` SHA-256
+`0B55AADD98B58AC8081330FE4DA9A2BB1A77417152169AC4A617CE891FF1B86E`;
+driver `build/virtio-input-aarch64/virtio-input-pointer.elf` SHA-256
+`9F2E00CAD6F3D41CC52B4B77D3409EE392C050CC570D2D1C3C3D48240844F902`.
+The run used the `build/esp-aarch64-usbhid` base (current CherryUSB driver) and
+one CPU. It is runtime acceptance for the AArch64 VirtIO pointer, but the
+base's mlibc/root/supervisor are older than the current tree; a clean full
+AArch64 image rebuild remains desirable. QEMU's `virtio-mouse-pci` still has no
+horizontal wheel.
 
 ## AArch64 session desktop pointer
 

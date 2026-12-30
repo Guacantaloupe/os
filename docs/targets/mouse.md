@@ -2,13 +2,15 @@
 
 Status: **partially verified (2026-12-29).** The x86-64 PS/2/IntelliMouse path
 and the Wayland pointer stack are already usable. QEMU runtime acceptance now
-also covers USB HID mouse delivery on x86-64 and AArch64, the x86-64
-VirtIO-input relative pointer, and the AArch64 session pointer-backend path.
-The remaining complete-mouse work is AArch64 VirtIO-input runtime acceptance
-(the runner/profile is now implemented but unverified), Settings pointer-device
-selection, touchpad support, pointer acceleration QEMU acceptance (the bounded
+also covers USB HID mouse delivery on x86-64 and AArch64, the x86-64 and
+AArch64 VirtIO-input relative pointers (motion, left click, vertical wheel),
+and the AArch64 session pointer-backend path.
+The remaining complete-mouse work is Settings pointer-device selection,
+touchpad support, pointer acceleration QEMU acceptance (the bounded
 implementation and host tests are in place and default off), cursor themes, and
-physical/hotplug validation.
+physical/hotplug validation. A clean full AArch64 image rebuild from current
+kernel sources is still desirable; the VirtIO-input run used the current
+isolated kernel with the `esp-aarch64-usbhid` base.
 
 Runtime evidence is retained in
 [the 2026-12-29 mouse QEMU record](../evidence/input/20261229-mouse-qemu.md).
@@ -36,7 +38,10 @@ Host/build evidence for opt-in pointer acceleration is in
   `kernel/user/virtio_input_mouse.h` drive QEMU's modern
   `virtio-mouse-pci`. The x86-64 QEMU run passed with pointer ready, motion,
   button and wheel delivery plus the Wayland wheel/value120/frame assertion.
-  AArch64 builds the driver but has no Wayland-runner profile yet.
+  The AArch64 `-VirtioInput` runner profile now also passes: pointer ready
+  (64), motion, left click, vertical wheel up/down, cursor role and the
+  Wayland serial-mouse/click assertion. The QEMU `virtio-mouse-pci` device
+  still does not expose horizontal wheel, so that remains host/PS2 evidence.
 - **Wayland pointer:** enter/leave, motion, five buttons, wheel axes, pointer
   speed scaling, absolute/relative pointer constraints, pointer lock, cursor
   surface `set_cursor`, drag-and-drop, popup grabs, pointer preferences.
@@ -56,11 +61,11 @@ Host/build evidence for opt-in pointer acceleration is in
 
 ## Missing or unverified
 
-- **AArch64 VirtIO-input runtime:** the driver and manifest build, and the
-  AArch64 Wayland runner now has a `-VirtioInput` profile with staged modules,
-  QMP injection and vertical-wheel assertions. The full AArch64 image still has
-  to be rebuilt from the current kernel sources, and no AArch64 VirtIO-input
-  QEMU result exists yet; this is the main remaining QEMU backend gap.
+- **AArch64 VirtIO-input clean-image rebuild:** the runner profile and QEMU
+  runtime now pass on the current isolated AArch64 kernel with the
+  `build/esp-aarch64-usbhid` base. That base's mlibc/root/supervisor predate
+  the latest tree; a clean full AArch64 image rebuild is still the final
+  reproducibility step, and QEMU's `virtio-mouse-pci` has no horizontal wheel.
 - **Settings device selection and touchpad:** there is no kernel pointer-device
   identity/registry or selector in Settings. Touchpad gestures, palm rejection,
   tap-to-click and natural scrolling are not implemented.
@@ -96,9 +101,11 @@ Host/build evidence for opt-in pointer acceleration is in
    buttons with press/release and vertical wheel up/down reached `wl_pointer`.
    See the QEMU evidence record for commands, logs and the required current
    AArch64 driver staging.
-2. **VirtIO-input mouse smoke, x86-64:** passed with motion, left click and
-   vertical wheel; host tests cover side/extra and horizontal mapping. **AArch64
-   runtime:** pending.
+2. **VirtIO-input mouse smoke, x86-64 and AArch64:** passed with pointer ready,
+   motion, left click and vertical wheel; host tests cover side/extra and
+   horizontal mapping. The AArch64 run used the fixed runner serial-client
+   attach path and log `build/qemu-aarch64-wayland-virtioinput-retry.log`.
+   QEMU's `virtio-mouse-pci` has no horizontal wheel.
 3. **AArch64 session pointer capability:** passed; the session logs the desktop
    pointer-backend marker and passes Welcome resize.
 4. **Settings device selection and touchpad:** pending after the pointer-device

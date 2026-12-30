@@ -256,11 +256,18 @@ historical). The second is printed only after the client observed both
 positive and negative vertical `axis_value120` events.
 
 The default AArch64 base ESP already contains the mlibc runtime modules;
-unlike the x86-64 profile, no per-profile mlibc staging is required. The full
-AArch64 image still has to be built with the current kernel sources before the
-runtime profile can pass. When QEMU is not available, only the driver build,
-the modified AArch64 main object, and the AArch64 Wayland demo object can be
-compile-checked as done here.
+unlike the x86-64 profile, no per-profile mlibc staging is required. The
+AArch64 runtime now passes on the current isolated kernel with the
+`build/esp-aarch64-usbhid` base (pointer ready 64, motion, left click, vertical
+wheel up/down, cursor role and Wayland serial-mouse/click assertions). The
+serial log is `build/qemu-aarch64-wayland-virtioinput-retry.log`; see
+[the mouse QEMU record](evidence/input/20261229-mouse-qemu.md#aarch64-virtio-input-mouse-retry-passed).
+A clean full AArch64 image rebuild remains desirable, and QEMU's
+`virtio-mouse-pci` still lacks horizontal-wheel injection.
+
+The first profile attempt produced a zero-byte serial log because the runner's
+serial-client connect condition omitted `$VirtioInput` while QEMU waited for
+the PL011 socket client. The runner now includes it and captures QEMU stderr.
 
 Failure markers to investigate:
 

@@ -488,8 +488,14 @@ $start.Arguments = $quoted -join ' '
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+$start.RedirectStandardError = $true
+$stderrLog = [IO.Path]::ChangeExtension($log, '.stderr.log')
 Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $stderrLog -Force -ErrorAction SilentlyContinue
 $process = [Diagnostics.Process]::Start($start)
+# Drain stderr immediately so a QEMU startup error cannot block on the pipe
+# and remains available after the guest run fails.
+$stderrTask = $process.StandardError.ReadToEndAsync()
 $serialClient = $null
 $serialStream = $null
 function Send-Aarch64QmpEvents([int]$port, $events, [string]$commandId,
@@ -938,7 +944,9 @@ function Read-SerialLog([string]$path) {
     } finally { $stream.Dispose() }
 }
 try {
-    if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
+    # Keep this list in sync with the uart0 socket setup above: wait=on blocks
+    # QEMU startup until one of these clients connects to the PL011 socket.
+    if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $VirtioInput -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
         $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or
         $AltF10Only -or $AltTabOnly -or $AltF4Only) {
         $connectDeadline = [DateTime]::UtcNow.AddSeconds(15)
@@ -954,7 +962,7 @@ try {
                 $serialClient.Dispose()
                 $serialClient = $null
                 if ($process.HasExited) {
-                    throw 'QEMU exited before its PL011 serial socket accepted a client.'
+                    throw "QEMU exited before its PL011 serial socket accepted a client; see $stderrLog."
                 }
                 Start-Sleep -Milliseconds 100
             }
@@ -1949,7 +1957,7 @@ try {
                 $primarySelectionRestoreInjected -and
                 $primarySelectionPassed)) -and
             (-not $RequireLinuxSmoke -or $linuxSmokePassed))) {
-        throw "AArch64 acceptance failed or timed out (CPUs=$CpuCount, SMP=$smpOnlinePassed, Wayland=$waylandPassed, WelcomeResizeInjected=$welcomeResizeInjected, WelcomeResize=$welcomeResizePassed, WindowMenuInjected=$windowMenuInjected, WindowMenuMaximize=$windowMenuMaximizePassed, WindowMenuRestoreInjected=$windowMenuRestoreInjected, WindowMenuMinimizeInjected=$windowMenuMinimizeInjected, WindowMenuDockRestoreInjected=$windowMenuDockRestoreInjected, WindowMenuDockRestore=$windowMenuDockRestorePassed, WindowMenu=$windowMenuPassed, KeyboardMoveInjected=$keyboardMoveInjected, KeyboardMoveCancel=$keyboardMoveCancelPassed, KeyboardMoveCommit=$keyboardMoveCommitPassed, KeyboardMove=$keyboardMovePassed, AltF10Injected=$altF10Injected, AltF10Maximize=$altF10MaximizePassed, AltF10Restore=$altF10RestorePassed, AltF10=$altF10Passed, AltTabInjected=$altTabInjected, AltTab=$altTabPassed, AltF4SwitcherInjected=$altF4SwitcherInjected, AltF4Injected=$altF4Injected, AltF4=$altF4Passed, Mesa=$mesaPassed, LinuxSmoke=$linuxSmokePassed, AppLaunch=$appLaunchPassed, DockKeyboardInjected=$dockLauncherKeyboardInjected, DockKeyboard=$dockLauncherKeyboardPassed, DockEscapeInjected=$dockLauncherEscapeInjected, DockEscape=$dockLauncherEscapePassed, SettingsWorkspaceInjected=$settingsWorkspaceInjected, SettingsWorkspace=$settingsWorkspacePassed, SettingsKeyboardLayout=$settingsKeyboardLayoutPassed, SettingsFocusSwitchInjected=$settingsFocusSwitchInjected, ProviderInputInjected=$clipboardExampleInputInjected, ClipboardCrossClient=$clipboardExampleCrossClientPassed, DockClipboardLaunchInjected=$clipboardDockLaunchInjected, DockClipboardActivation=$clipboardDockActivationPassed, KeyboardInjected=$keyboardInjected, Keyboard=$keyboardPassed, PointerInjected=$pointerInjected, Pointer=$pointerPassed, DnD=$dragDropPassed, Activation=$activationPassed, ClipboardSourceInjected=$clipboardSourceInjected, ClipboardFocusInjected=$clipboardFocusInjected, ClipboardRestoreInjected=$clipboardRestoreInjected, Clipboard=$clipboardPassed, PrimaryFocusInjected=$primarySelectionFocusInjected, PrimaryRestoreInjected=$primarySelectionRestoreInjected, PrimarySelection=$primarySelectionPassed, UsbHidMouseInjected=$usbHidMouseInjected, UsbHidMouseEventDelivered=$usbHidMouseEventDelivered, UsbHidMouse=$usbHidMousePassed, VirtioInput=$VirtioInput, VirtioInputPassed=$virtioInputPassed, KernelFailed=$kernelFailed); inspect $log"
+        throw "AArch64 acceptance failed or timed out (CPUs=$CpuCount, SMP=$smpOnlinePassed, Wayland=$waylandPassed, WelcomeResizeInjected=$welcomeResizeInjected, WelcomeResize=$welcomeResizePassed, WindowMenuInjected=$windowMenuInjected, WindowMenuMaximize=$windowMenuMaximizePassed, WindowMenuRestoreInjected=$windowMenuRestoreInjected, WindowMenuMinimizeInjected=$windowMenuMinimizeInjected, WindowMenuDockRestoreInjected=$windowMenuDockRestoreInjected, WindowMenuDockRestore=$windowMenuDockRestorePassed, WindowMenu=$windowMenuPassed, KeyboardMoveInjected=$keyboardMoveInjected, KeyboardMoveCancel=$keyboardMoveCancelPassed, KeyboardMoveCommit=$keyboardMoveCommitPassed, KeyboardMove=$keyboardMovePassed, AltF10Injected=$altF10Injected, AltF10Maximize=$altF10MaximizePassed, AltF10Restore=$altF10RestorePassed, AltF10=$altF10Passed, AltTabInjected=$altTabInjected, AltTab=$altTabPassed, AltF4SwitcherInjected=$altF4SwitcherInjected, AltF4Injected=$altF4Injected, AltF4=$altF4Passed, Mesa=$mesaPassed, LinuxSmoke=$linuxSmokePassed, AppLaunch=$appLaunchPassed, DockKeyboardInjected=$dockLauncherKeyboardInjected, DockKeyboard=$dockLauncherKeyboardPassed, DockEscapeInjected=$dockLauncherEscapeInjected, DockEscape=$dockLauncherEscapePassed, SettingsWorkspaceInjected=$settingsWorkspaceInjected, SettingsWorkspace=$settingsWorkspacePassed, SettingsKeyboardLayout=$settingsKeyboardLayoutPassed, SettingsFocusSwitchInjected=$settingsFocusSwitchInjected, ProviderInputInjected=$clipboardExampleInputInjected, ClipboardCrossClient=$clipboardExampleCrossClientPassed, DockClipboardLaunchInjected=$clipboardDockLaunchInjected, DockClipboardActivation=$clipboardDockActivationPassed, KeyboardInjected=$keyboardInjected, Keyboard=$keyboardPassed, PointerInjected=$pointerInjected, Pointer=$pointerPassed, DnD=$dragDropPassed, Activation=$activationPassed, ClipboardSourceInjected=$clipboardSourceInjected, ClipboardFocusInjected=$clipboardFocusInjected, ClipboardRestoreInjected=$clipboardRestoreInjected, Clipboard=$clipboardPassed, PrimaryFocusInjected=$primarySelectionFocusInjected, PrimaryRestoreInjected=$primarySelectionRestoreInjected, PrimarySelection=$primarySelectionPassed, UsbHidMouseInjected=$usbHidMouseInjected, UsbHidMouseEventDelivered=$usbHidMouseEventDelivered, UsbHidMouse=$usbHidMousePassed, VirtioInput=$VirtioInput, VirtioInputPassed=$virtioInputPassed, KernelFailed=$kernelFailed); inspect $log (QEMU stderr: $stderrLog)"
     }
     if ($RequireUsbHid) {
         Write-Output "AArch64 USB HID keyboard and five-button/vertical-wheel USB mouse-to-Wayland pointer QEMU acceptance passed; serial log: $log"
@@ -2010,4 +2018,11 @@ try {
     if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
     if ($serialStream) { $serialStream.Dispose() }
     if ($serialClient) { $serialClient.Dispose() }
+    if ($stderrTask) {
+        try {
+            [IO.File]::WriteAllText($stderrLog, $stderrTask.GetAwaiter().GetResult())
+        } catch {
+            Write-Warning "Could not record QEMU stderr to ${stderrLog}: $($_.Exception.Message)"
+        }
+    }
 }
