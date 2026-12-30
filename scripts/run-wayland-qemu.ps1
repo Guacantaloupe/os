@@ -25,6 +25,8 @@ param(
     [switch]$SettingsShortcutTest,
     [switch]$SettingsModernTest,
     [switch]$SettingsCompactUi,
+    [switch]$FileManagerModernTest,
+    [switch]$FileManagerCompactUi,
     [switch]$NotificationShortcutTest,
     [switch]$DesktopSession,
     [switch]$SessionLockTest,
@@ -162,6 +164,33 @@ if ($SettingsModernTest -and (-not $FileManagerOnly -or
 }
 if ($SettingsModernTest -and $SettingsCompactUi) {
     throw '-SettingsModernTest cannot be combined with -SettingsCompactUi.'
+}
+$legacyFileManagerTestModes = @(
+    $FileManagerShortcutTest, $ShowDesktopTest, $TitlebarDoubleClickTest,
+    $WindowsKeyTest, $SettingsShortcutTest, $NotificationShortcutTest,
+    $DesktopContextTest, $FileManagerIconViewTest, $FileMultiSelectTest,
+    $FileManagerSearchTest, $FileHistoryTest, $FileTransferTest,
+    $FileClipboardTest, $BmpPreviewTest, $ImageViewerTest, $ZipExtractTest,
+    $DesktopFilesTest, $DesktopFilesResumeTest, $DesktopFilesRemovedTest,
+    $DesktopIconsTest, $DesktopIconsResumeTest, $DesktopIconsRemovedTest,
+    $SessionLockTest, $SessionLockResumeTest, $SessionPasswordTest,
+    $SessionPasswordResumeTest, $ShortcutEditorTest, $ShortcutEditorResumeTest,
+    $LauncherSearchTest, $LauncherGridTest, $LauncherStartMenuTest,
+    $LauncherStartMenuResumeTest, $InstalledCatalogTest,
+    $InstalledCatalogRemoveTest, $InstalledCatalogEmptyTest, $DockPinsTest,
+    $DockPinsResumeTest, $DockPinsEmptyTest, $DockGroupTest,
+    $NativeWindowControlsTest, $WindowSnapTest, $SnapPickerTest,
+    $SplitResizeTest, $WindowSnapSettingsTest, $WindowSnapSettingsResumeTest,
+    $AccentTest, $AccentResumeTest, $DefaultHandlersTest,
+    $DefaultHandlersResumeTest, $DockAutoHideTest, $DockAutoHideResumeTest,
+    $DockAutoHideOffResumeTest, $NotificationPostTest, $NotificationClearTest,
+    $NotificationDismissTest, $NotificationEmptyTest
+).Where({ $_ }).Count -gt 0
+if ($FileManagerModernTest -and ((-not $FileManagerOnly) -or
+    (-not $DesktopShellBootTest) -or (-not $DataDisk) -or
+    $SettingsModernTest -or $FileManagerCompactUi -or
+    $legacyFileManagerTestModes)) {
+    throw '-FileManagerModernTest requires -FileManagerOnly, -DesktopShellBootTest and -DataDisk with no legacy file-manager or desktop-file/icon test mode.'
 }
 if ($NotificationShortcutTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
     throw '-NotificationShortcutTest requires -FileManagerOnly and -DataDisk.'
@@ -891,6 +920,25 @@ if (($legacySettingsLayout -or $SettingsCompactUi) -and
     $templateLines += 'module_path: boot():/settings-compact-ui.marker'
     $templateLines += 'module_string: test:settings-compact-ui'
 }
+# The legacy File Manager QMP tests select rows, menu items and Places with
+# window-coordinate clicks and compact paging. Those boot images carry a
+# separate marker so App Manager appends --compact-file-manager-ui only when
+# it launches the File Manager. Normal images and user launches keep the
+# Android-style modern default. The modern File Manager acceptance and the
+# Settings-only modern acceptance deliberately do not carry this marker.
+# -FileManagerCompactUi forces it for an explicit compact regression.
+$legacyFileManagerLayout =
+    ($FileManagerOnly -and (-not $FileManagerModernTest) -and
+        (-not $SettingsModernTest)) -or $AppLaunchOnly -or $TextInputOnly
+if (($legacyFileManagerLayout -or $FileManagerCompactUi) -and
+    $templateLines -notcontains 'module_string: test:file-manager-compact-ui') {
+    $fileManagerMarker = Join-Path $bootRoot 'file-manager-compact-ui.marker'
+    [IO.File]::WriteAllBytes($fileManagerMarker,
+        [byte[]](0x46,0x49,0x4C,0x45,0x2D,0x4D,0x41,0x4E,0x41,0x47,0x45,0x52,
+                 0x2D,0x43,0x4F,0x4D,0x50,0x41,0x43,0x54,0x0A))
+    $templateLines += 'module_path: boot():/file-manager-compact-ui.marker'
+    $templateLines += 'module_string: test:file-manager-compact-ui'
+}
 $requiredPeSmokeModules = @(
     @{ File = 'windows-pe-smoke.exe'; Id = 'windows:pe-smoke' },
     @{ File = 'windows-pe-smoke-dll.dll'; Id = 'windows:pe-smoke-dll' },
@@ -1057,6 +1105,11 @@ if ($StageOnly) {
         Write-Output 'Compact Settings marker: present'
     } else {
         Write-Output 'Compact Settings marker: absent'
+    }
+    if ($templateLines -contains 'module_string: test:file-manager-compact-ui') {
+        Write-Output 'Compact File Manager marker: present'
+    } else {
+        Write-Output 'Compact File Manager marker: absent'
     }
     Write-Output "QEMU executable: $qemu"
     Write-Output "QEMU command: $qemu $($quoted -join ' ')"
@@ -1775,6 +1828,21 @@ function Get-SettingsWindowBounds([string]$path) {
         Height = [int]$match.Groups[4].Value
     }
 }
+function Get-FileManagerWindowBounds([string]$path) {
+    $text = Read-SerialLog $path
+    $boundsMatches = [regex]::Matches($text,
+        'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $boundsMatches.Count) {
+        throw "File Manager window bounds were not logged in $path"
+    }
+    $match = $boundsMatches[$boundsMatches.Count - 1]
+    return [pscustomobject]@{
+        X = [int]$match.Groups[1].Value
+        Y = [int]$match.Groups[2].Value
+        Width = [int]$match.Groups[3].Value
+        Height = [int]$match.Groups[4].Value
+    }
+}
 function Get-SettingsModernNavScroll([string]$path) {
     $text = Read-SerialLog $path
     $scrollMatches = [regex]::Matches($text,
@@ -2318,6 +2386,163 @@ function Test-QmpSettingsModern([int]$port, [string]$path) {
     Save-SettingsModernWindowSnapshot $port $path 'settings-modern-reopen' $reopenBounds.X $reopenBounds.Y $reopenBounds.Width $reopenBounds.Height
 
     Write-Output "Modern Settings QMP acceptance PASS (instance $settingsInstance -> $reopenInstance); serial log: $path"
+}
+function Test-QmpFileManagerModern([int]$port, [string]$path) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $serial = Read-SerialLog $path
+    $screen = [regex]::Match($serial,
+        'Wayland compositor service ready at /os-wayland-0 width=(\d+) height=(\d+)')
+    if (-not $screen.Success) {
+        throw "Modern File Manager test could not read the screen size from $path"
+    }
+    $screenWidth = [int]$screen.Groups[1].Value
+    $screenHeight = [int]$screen.Groups[2].Value
+    Wait-SessionLockMarker $path 'Desktop shortcut Settings default added slot=' 1
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.file-manager-modern-desktop.ppm"
+
+    $before = Read-SerialLog $path
+    $shortcutBefore = ([regex]::Matches($before,
+        'Global shortcut File Manager launched')).Count
+    $managerBefore = ([regex]::Matches($before,
+        [regex]::Escape('app-manager: launched org.os.system.file-manager instance'))).Count
+    $focusBefore = ([regex]::Matches($before,
+        'File Manager: keyboard focus entered')).Count
+    $modernBefore = ([regex]::Matches($before,
+        'File Manager modern UI ready:')).Count
+    $frameBefore = ([regex]::Matches($before,
+        'File Manager modern first frame:')).Count
+    $boundsBefore = ([regex]::Matches($before,
+        'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds')).Count
+    Send-QmpShortcutChord $port 'e'
+    Wait-SessionLockMarker $path 'Global shortcut File Manager launched' ($shortcutBefore + 1)
+    Wait-SessionLockMarker $path 'app-manager: launched org.os.system.file-manager instance' ($managerBefore + 1)
+    Wait-SessionLockMarker $path 'File Manager: keyboard focus entered' ($focusBefore + 1)
+    Wait-SessionLockMarker $path 'File Manager modern UI ready:' ($modernBefore + 1)
+    Wait-SessionLockMarker $path 'File Manager modern first frame:' ($frameBefore + 1)
+    Wait-SessionLockRegex $path 'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' ($boundsBefore + 1)
+
+    $current = Read-SerialLog $path
+    $modern = [regex]::Match($current,
+        'File Manager modern UI ready: window=(\d+)x(\d+) layout=(two-pane|single-pane)')
+    if (-not $modern.Success -or
+        [int]$modern.Groups[1].Value -ne 960 -or
+        [int]$modern.Groups[2].Value -ne 620 -or
+        $modern.Groups[3].Value -ne 'two-pane') {
+        throw 'Modern File Manager did not start as a 960x620 two-pane window.'
+    }
+    $firstFrame = [regex]::Match($current,
+        'File Manager modern first frame: place=(\w+) path=([^ ]+) view=(grid|list) items=(\d+)')
+    if (-not $firstFrame.Success -or
+        $firstFrame.Groups[1].Value -ne 'Recents' -or
+        $firstFrame.Groups[2].Value -ne '/data/home' -or
+        $firstFrame.Groups[3].Value -ne 'grid' -or
+        [int]$firstFrame.Groups[4].Value -lt 1) {
+        throw "Modern File Manager first frame was unexpected: $($firstFrame.Value)"
+    }
+    $bounds = Get-FileManagerWindowBounds $path
+    if ($bounds.Width -ne 960 -or $bounds.Height -ne 620) {
+        throw "Modern File Manager window bounds were $($bounds.Width)x$($bounds.Height), expected 960x620."
+    }
+    $launches = [regex]::Matches($current,
+        'app-manager: launched org\.os\.system\.file-manager instance (\d+)')
+    if (-not $launches.Count) {
+        throw 'The File Manager app-manager launch did not report an instance id.'
+    }
+    $fileManagerInstance = [int]$launches[$launches.Count - 1].Groups[1].Value
+    Save-SettingsModernWindowSnapshot $port $path 'file-manager-modern-launch' $bounds.X $bounds.Y $bounds.Width $bounds.Height
+
+    # Android-style navigation: category -> recents -> internal storage -> recents.
+    Send-QmpPointerHome $port $screenWidth $screenHeight 'fm-modern-home'
+    Send-QmpPointerMove $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 116) ($bounds.Y + 171) 'fm-modern-images-hover'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 116) ($bounds.Y + 171) 'fm-modern-images'
+    Wait-SessionLockMarker $path 'File Manager modern place=Images path=/data/home' 1
+    Start-Sleep -Milliseconds 300
+    Save-SettingsModernWindowSnapshot $port $path 'file-manager-modern-images' $bounds.X $bounds.Y $bounds.Width $bounds.Height
+
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 116) ($bounds.Y + 125) 'fm-modern-recents'
+    Wait-SessionLockMarker $path 'File Manager modern place=Recents path=/data/home' 1
+
+    # Search field: type "notes" and apply. The fresh data disk seeds one match.
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 794) ($bounds.Y + 32) 'fm-modern-search-click'
+    foreach ($key in @('n', 'o', 't', 'e', 's')) {
+        Send-QmpKeyTap $port $key "fm-modern-search-$key"
+    }
+    Send-QmpKeyTap $port 'ret' 'fm-modern-search-enter'
+    Wait-SessionLockMarker $path 'File Manager: search query=notes path=/data/home matches=1' 1
+    Start-Sleep -Milliseconds 300
+    Save-SettingsModernWindowSnapshot $port $path 'file-manager-modern-search' $bounds.X $bounds.Y $bounds.Width $bounds.Height
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 920) ($bounds.Y + 32) 'fm-modern-search-clear'
+    Wait-SessionLockMarker $path 'File Manager: search cleared path=/data/home' 1
+
+    # View toggle: grid -> list -> grid, with the legacy view markers.
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 335) ($bounds.Y + 142) 'fm-modern-view-list'
+    Wait-SessionLockMarker $path 'File Manager: view list' 1
+    Start-Sleep -Milliseconds 300
+    Save-SettingsModernWindowSnapshot $port $path 'file-manager-modern-list' $bounds.X $bounds.Y $bounds.Width $bounds.Height
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 335) ($bounds.Y + 142) 'fm-modern-view-grid'
+    Wait-SessionLockMarker $path 'File Manager: view icons' 1
+
+    # Context menu on the first grid card, Escape closes it.
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 355) ($bounds.Y + 232) 'fm-modern-context-open' 'right'
+    Wait-SessionLockMarker $path 'File Manager: context menu opened' 1
+    Start-Sleep -Milliseconds 300
+    Save-SettingsModernWindowSnapshot $port $path 'file-manager-modern-context' $bounds.X $bounds.Y $bounds.Width $bounds.Height
+    Send-QmpKeyTap $port 'esc' 'fm-modern-context-close'
+    Wait-SessionLockMarker $path 'File Manager: context menu closed' 1
+
+    # Storage navigation proves the rail reaches the real /data volume.
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 116) ($bounds.Y + 427) 'fm-modern-storage'
+    Wait-SessionLockMarker $path 'File Manager modern place=Internal storage path=/data' 1
+    Start-Sleep -Milliseconds 300
+    Save-SettingsModernWindowSnapshot $port $path 'file-manager-modern-storage' $bounds.X $bounds.Y $bounds.Width $bounds.Height
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY ($bounds.X + 116) ($bounds.Y + 125) 'fm-modern-home-again'
+    Wait-SessionLockMarker $path 'File Manager modern place=Recents path=/data/home' 2
+
+    Send-QmpAltF4 $port
+    Wait-SessionLockMarker $path "Wayland app window surface resource reclaimed instance=$fileManagerInstance" 1
+    Start-Sleep -Milliseconds 500
+
+    $afterClose = Read-SerialLog $path
+    $entryOpenBefore = ([regex]::Matches($afterClose,
+        'Desktop shortcut opened entry=6')).Count
+    $launchCountBefore = ([regex]::Matches($afterClose,
+        'app-manager: launched org\.os\.system\.file-manager instance')).Count
+    $focusBefore = ([regex]::Matches($afterClose, 'File Manager: keyboard focus entered')).Count
+    $modernBefore = ([regex]::Matches($afterClose, 'File Manager modern UI ready:')).Count
+    $frameBefore = ([regex]::Matches($afterClose, 'File Manager modern first frame:')).Count
+    $boundsBefore = ([regex]::Matches($afterClose,
+        'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds')).Count
+    $columns = [int][Math]::Floor(($screenWidth - 16) / 88)
+    if ($columns -lt 1) {
+        throw 'Modern File Manager test could not calculate the desktop icon grid.'
+    }
+    # First-run desktop slot 0 is the built-in File Manager shortcut.
+    $iconX = 12 + 40
+    $iconY = 8 + 44
+    Send-QmpPointerHome $port $screenWidth $screenHeight 'fm-modern-reopen-home'
+    Send-QmpPointerMove $port $script:lastQmpPointerX $script:lastQmpPointerY $iconX $iconY 'fm-modern-reopen-hover'
+    Send-QmpDoubleClick $port $script:lastQmpPointerX $script:lastQmpPointerY $iconX $iconY 'fm-modern-reopen-double'
+    Wait-SessionLockMarker $path 'Desktop shortcut opened entry=6' ($entryOpenBefore + 1)
+    Wait-SessionLockMarker $path 'app-manager: launched org.os.system.file-manager instance' ($launchCountBefore + 1)
+    Wait-SessionLockMarker $path 'File Manager: keyboard focus entered' ($focusBefore + 1)
+    Wait-SessionLockMarker $path 'File Manager modern UI ready:' ($modernBefore + 1)
+    Wait-SessionLockMarker $path 'File Manager modern first frame:' ($frameBefore + 1)
+    Wait-SessionLockRegex $path 'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' ($boundsBefore + 1)
+
+    $reopened = Read-SerialLog $path
+    $reopenLaunches = [regex]::Matches($reopened,
+        'app-manager: launched org\.os\.system\.file-manager instance (\d+)')
+    $reopenInstance = [int]$reopenLaunches[$reopenLaunches.Count - 1].Groups[1].Value
+    if ($reopenInstance -eq $fileManagerInstance) {
+        throw 'The File Manager instance id did not change after closing and reopening.'
+    }
+    $reopenBounds = Get-FileManagerWindowBounds $path
+    if ($reopenBounds.Width -ne 960 -or $reopenBounds.Height -ne 620) {
+        throw "Reopened File Manager window bounds were $($reopenBounds.Width)x$($reopenBounds.Height), expected 960x620."
+    }
+    Save-SettingsModernWindowSnapshot $port $path 'file-manager-modern-reopen' $reopenBounds.X $reopenBounds.Y $reopenBounds.Width $reopenBounds.Height
+
+    Write-Output "Modern File Manager QMP acceptance PASS (instance $fileManagerInstance -> $reopenInstance); serial log: $path"
 }
 function Test-QmpNotificationShortcut([int]$port, [string]$path) {
     $before = Read-SerialLog $path
@@ -4380,6 +4605,7 @@ $sdlPassed = $false
     $fileManagerLaunchInjected = $false
     $fileManagerTestPassed = $false
     $settingsModernPassed = $false
+    $fileManagerModernPassed = $false
     $sessionLockResumePassed = $false
     $dockClickInjected = $false
     $dockClickPassed = $false
@@ -4585,6 +4811,11 @@ $sdlPassed = $false
                 } elseif ($SettingsModernTest) {
                     Test-QmpSettingsModern $qmpPort $log
                     $settingsModernPassed = $true
+                    $fileManagerTestPassed = $true
+                    $waylandPassed = $true
+                } elseif ($FileManagerModernTest) {
+                    Test-QmpFileManagerModern $qmpPort $log
+                    $fileManagerModernPassed = $true
                     $fileManagerTestPassed = $true
                     $waylandPassed = $true
                 } elseif ($DesktopShellBootTest) { Test-QmpDesktopShellBoot $qmpPort $log }
@@ -5670,6 +5901,9 @@ $sdlPassed = $false
     } elseif ($SettingsShortcutTest) {
         if (-not $fileManagerTestPassed) { throw "Settings shortcut acceptance failed; inspect $log" }
         Write-Output "Settings shortcut (Meta+I) QEMU acceptance passed; serial log: $log"
+    } elseif ($FileManagerModernTest) {
+        if (-not $fileManagerModernPassed) { throw "Modern File Manager acceptance failed; inspect $log" }
+        Write-Output "Modern File Manager QEMU acceptance passed; serial log: $log"
     } elseif ($SettingsModernTest) {
         if (-not $settingsModernPassed) { throw "Modern Settings acceptance failed; inspect $log" }
         Write-Output "Modern Settings QEMU acceptance passed; serial log: $log"

@@ -1709,6 +1709,18 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             boot_module_find("test:settings-compact-ui", &marker,
                              &marker_size) == 0;
     }
+    /* Same boot-image-only contract for the legacy File Manager coordinate
+     * tests: only a launch of the File Manager receives the compact flag,
+     * normal images and launches keep the modern Android-style default. */
+    int file_manager_compact_ui_test_marker = 0;
+    if (app->entry_id == OS_APP_ENTRY_FILE_MANAGER &&
+        app->runtime == OS_APP_RUNTIME_LINUX_ELF) {
+        const char *marker = 0;
+        uint64_t marker_size = 0;
+        file_manager_compact_ui_test_marker =
+            boot_module_find("test:file-manager-compact-ui", &marker,
+                             &marker_size) == 0;
+    }
     int data_handler = data_cap_handle >= 0;
     /* The immutable Task Manager receives the dedicated process metrics
      * endpoint; no other application can inherit it from this launch. */
@@ -1766,6 +1778,10 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     if (settings_compact_ui_test_marker) {
         if (argc + 1U >= sizeof(argv) / sizeof(argv[0])) return -1;
         argv[argc++] = "--compact-settings-ui";
+    }
+    if (file_manager_compact_ui_test_marker) {
+        if (argc + 1U >= sizeof(argv) / sizeof(argv[0])) return -1;
+        argv[argc++] = "--compact-file-manager-ui";
     }
     if (task_manager_metrics && process_metrics_endpoint()) {
         /* Keep this handle assignment in the same order as the capability

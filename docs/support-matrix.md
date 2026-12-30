@@ -104,6 +104,8 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 - Limitations:
   - Evidence is a single x86-64 QEMU run of the File Manager window-controls profile; there is no two-run current-source gate and no AArch64 File Manager runtime gate.
   - It does not establish every File Manager operation or arbitrary filesystem contents.
+  - The default UI is the modern Android Files-style 960x620 shell. `--compact-file-manager-ui` and the test-only `test:file-manager-compact-ui` boot marker preserve the legacy compact layout for old coordinate QMP tests; ordinary launches use the modern default.
+  - Host layout, filtering, hit-test and render coverage runs under the host-desktop gate. There is no QEMU runtime gate yet for the modern File Manager; `scripts/test-file-manager-modern-qemu.ps1 -StageOnly` only prepares the ESP.
 - Doc: [native-file-manager.md](native-file-manager.md)
 
 #### `system-settings` — System Settings

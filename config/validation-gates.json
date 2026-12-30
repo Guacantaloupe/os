@@ -152,6 +152,17 @@
             "-File",
             "scripts/test-settings-modern-ui-host.ps1"
           ]
+        },
+        {
+          "name": "file-manager-modern-ui",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-file-manager-modern-ui-host.ps1"
+          ]
         }
       ]
     },

@@ -2,9 +2,26 @@
 
 The system File Manager opens the persistent `/data/home` directory when an OS data volume is available. The fallback `/ext/home` resides on the volatile boot volume and is lost at reboot. The supervisor creates these directories when the volumes mount.
 
+## Modern Android-style layout (default)
+
+The default File Manager window is 960 × 620 pixels with a 640 × 440 minimum. It uses an Android Files-style desktop information architecture:
+
+- A top app bar shows the Files identity and an in-folder search field. The content header has back, forward, up and an editable location/breadcrumb field.
+- A browse/storage rail lists **Recents**, **Images**, **Videos**, **Audio**, **Documents**, **Downloads**, **Internal storage**, **External storage** and **Trash**, each with a coloured rounded icon. The rail shows a storage-usage card when the storage service answers.
+- The file area offers large list rows and grid cards with file-type icons, size or folder metadata, explicit selection fills and multi-selection check marks. Sort, hidden-file toggle, refresh, view toggle, **New folder** and the overflow (`...`) menu sit in the toolbar.
+- Images/Videos/Audio/Documents are type filters over the current Home directory. Downloads opens `<home>/Downloads`. Search filters the current folder and is combined with the active category. See the first-version limits below.
+- Fluent 2 light/dark and accent colours are shared with the modern Settings app. The existing Fluent 2 context-menu flyout, action dialogs, preview and archive views are reused instead of reimplemented; while one of those is open it temporarily replaces the modern browse surface.
+- Keyboard navigation follows the visible filtered items: arrows/Home/End move selection, Enter opens, F2 renames, Delete moves to Trash, and M opens the actions menu. Ctrl+F focuses search, Ctrl+L or Alt+D edits the location, Ctrl+A selects the current filtered set, and the existing clipboard, sort, hidden-file and view-switch chords continue to work. The overflow menu button is the modern equivalent of the compact ACT button.
+
+The modern browse surface can be forced back to the legacy renderer with `--compact-file-manager-ui`. Test images that need the old coordinate/keyboard layout carry the boot marker `test:file-manager-compact-ui`; App Manager appends the flag only when it launches the File Manager. Ordinary images and user launches keep the modern default. The x86-64 runner creates this marker for legacy `-FileManagerOnly` profiles, for the `-AppLaunchOnly`/`-TextInputOnly` catalog smokes, and never for the modern File Manager acceptance; the AArch64 runner creates it for the `-AppLaunchOnly` and `-KeyboardLayoutOnly` catalog smokes, which launch File Manager as part of their whole-catalog checks. `-FileManagerCompactUi` forces it for an explicit compact regression.
+
+First-version limits: thumbnails are typed icon tiles rather than decoded image previews; category filtering is not recursive; action dialogs, previews and archive views are still the legacy presentation; storage usage is unavailable when the desktop storage query fails.
+
 ## Using the file manager
 
-- File Manager opens at 800 × 480 pixels. The icon grid uses four columns at
+The operations below are shared by both presentations. Layout bullets in this section describe the legacy compact renderer used by `--compact-file-manager-ui` and the old coordinate tests.
+
+- The legacy compact File Manager opens at 800 × 480 pixels. Its icon grid uses four columns at
   widths of 800 pixels or more and three in smaller icon-view windows.
 - In a window at least 480 × 270 pixels, the default icon view selects an item
   with one click and opens it with a double click or Enter. Arrow keys move
@@ -145,3 +162,11 @@ The address field can be clicked or focused with Ctrl+L or Alt+D. Enter an
 absolute path under `/data` or `/ext` and press Enter to navigate. Escape
 cancels editing. The field supports cursor movement, Home, End, Delete,
 Backspace and Ctrl+A. Paths with traversal or empty components are rejected.
+
+## Modern UI verification
+
+- Host: `scripts/test-file-manager-modern-ui-host.ps1` covers filtering, layout at 960 × 620 and 640 × 440, scroll/focus, pointer and keyboard command mapping, and light/dark render smoke. It is part of the `host-desktop` validation gate. `scripts/render-file-manager-modern-ui-snapshot.ps1` writes host-rendered PPM/PNG snapshots under `build/tests/`.
+- StageOnly QMP preparation: `scripts/test-file-manager-modern-qemu.ps1 -StageOnly` builds/stages a fresh `/data` seed and prints the exact QEMU command without starting QEMU. The wrapper expects `File Manager modern UI ready: window=960x620 layout=two-pane`, first-frame, place, search, view and context-menu markers, then closes with Alt+F4 and reopens through the first-run desktop File Manager icon.
+- Full QMP acceptance (requires a free QEMU slot): run the same wrapper without `-StageOnly`. It covers category/storage navigation, search, list/grid switching, the real context menu, close and desktop-icon reopen. Modern screenshots are saved as `*.file-manager-modern-*-window.ppm` next to the serial log listed by the runner output.
+
+The modern File Manager has no QEMU runtime pass yet at the time of writing; QEMU was occupied by an unrelated long-running validation. The AArch64 modern runtime path is also unverified.

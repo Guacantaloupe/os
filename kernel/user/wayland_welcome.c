@@ -50,6 +50,7 @@
 #include "os_bmp24.h"
 #include "os_image_view.h"
 #include "settings_modern_ui.h"
+#include "file_manager_modern_ui.h"
 
 typedef os_settings_category_t welcome_settings_category_t;
 
@@ -272,6 +273,13 @@ struct welcome_app {
     uint32_t image_viewer_zoom;
     int32_t image_viewer_pan_x, image_viewer_pan_y;
     int file_manager_mode;
+    int file_manager_compact_ui;
+    int file_manager_modern_ui;
+    int file_manager_modern_ui_reported;
+    int file_manager_has_ext;
+    uint32_t file_manager_category;
+    uint32_t file_manager_modern_scroll;
+    uint32_t file_manager_modern_nav_scroll;
     int clock_mode;
     int task_manager_mode;
     int terminal_mode;
@@ -992,6 +1000,7 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
     app->file_manager_more_entries = 0;
     app->file_manager_preview = 0;
     app->file_manager_page = 0;
+    app->file_manager_modern_scroll = 0;
     os_file_selection_clear(&app->file_selection);
     app->file_manager_action = 0;
     int fd = open(app->file_manager_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -1216,6 +1225,10 @@ static int welcome_file_manager_navigate(welcome_app_t *app, const char *path,
     }
     if (direction) (void)os_file_history_step(&app->file_manager_history, direction);
     else (void)os_file_history_visit(&app->file_manager_history, destination);
+    if (app->file_manager_modern_ui) {
+        app->file_manager_category = OS_FM_CATEGORY_ALL;
+        app->file_manager_modern_scroll = 0;
+    }
     printf("File Manager: history %s path=%s\n",
            direction < 0 ? "back" : direction > 0 ? "forward" : "visit", destination);
     if (had_search) {
@@ -2812,6 +2825,11 @@ static void welcome_file_manager_parent(welcome_app_t *app) {
 static int welcome_file_manager_data_available(void) {
     struct stat info;
     return stat("/data/home", &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+static int welcome_file_manager_ext_available(void) {
+    struct stat info;
+    return stat("/ext/home", &info) == 0 && S_ISDIR(info.st_mode);
 }
 
 static int welcome_file_manager_show_places(const welcome_app_t *app) {
@@ -6419,7 +6437,7 @@ static uint32_t welcome_wallpaper_preview_color(uint32_t wallpaper_id,
 
 static int welcome_settings_storage_query(welcome_app_t *app,
                                          uint32_t volume_id) {
-    if (!app || !app->settings_mode ||
+    if (!app || !(app->settings_mode || app->file_manager_mode) ||
         app->desktop_endpoint_handle < 0 ||
         volume_id > OS_DESKTOP_STORAGE_VOLUME_DATA)
         return -1;
@@ -6460,8 +6478,9 @@ static int welcome_settings_storage_refresh(welcome_app_t *app) {
         welcome_settings_storage_query(
             app, OS_DESKTOP_STORAGE_VOLUME_EXT) != 0)
         return -1;
-    snprintf(app->desktop_status, sizeof(app->desktop_status),
-             "STORAGE STATE UPDATED");
+    if (app->settings_mode)
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "STORAGE STATE UPDATED");
     return 0;
 }
 
@@ -7668,6 +7687,417 @@ static void welcome_settings_modern_wheel(welcome_app_t *app, int direction) {
     }
 }
 
+/* --------------------------------------------- modern File Manager shell */
+
+static uint32_t welcome_file_manager_modern_selected_place(
+    const welcome_app_t *app) {
+    if (!app) return OS_FM_PLACE_RECENTS;
+    if (welcome_file_manager_in_trash(app)) return OS_FM_PLACE_TRASH;
+    if (app->file_manager_category != 0U) {
+        switch (app->file_manager_category) {
+        case OS_FM_CATEGORY_IMAGES: return OS_FM_PLACE_IMAGES;
+        case OS_FM_CATEGORY_VIDEOS: return OS_FM_PLACE_VIDEOS;
+        case OS_FM_CATEGORY_AUDIO: return OS_FM_PLACE_AUDIO;
+        case OS_FM_CATEGORY_DOCUMENTS: return OS_FM_PLACE_DOCUMENTS;
+        default: return OS_FM_PLACE_RECENTS;
+        }
+    }
+    if (!strcmp(app->file_manager_path, "/data"))
+        return OS_FM_PLACE_STORAGE;
+    if (!strcmp(app->file_manager_path, "/ext"))
+        return OS_FM_PLACE_EXTERNAL;
+    const char *home = welcome_file_manager_trash_home(app);
+    if (home) {
+        char downloads[FILE_MANAGER_PATH_LIMIT];
+        snprintf(downloads, sizeof(downloads), "%s/Downloads", home);
+        size_t length = strlen(downloads);
+        if (!strncmp(app->file_manager_path, downloads, length) &&
+            (app->file_manager_path[length] == '\0' ||
+             app->file_manager_path[length] == '/'))
+            return OS_FM_PLACE_DOWNLOADS;
+    }
+    return OS_FM_PLACE_RECENTS;
+}
+
+static void welcome_file_manager_modern_fill_view(welcome_app_t *app,
+                                                  os_fm_modern_view_t *view) {
+    if (!app || !view) return;
+    memset(view, 0, sizeof(*view));
+    view->width = app->width;
+    view->height = app->height;
+    view->dark = (app->dwm_dark_known && !app->dwm_dark) ? 0 : 1;
+    view->accent_id = app->desktop_accent_known ? app->desktop_accent
+                                                : OS_DESKTOP_ACCENT_BLUE;
+    view->path = app->file_manager_path;
+    view->home_path = welcome_file_manager_trash_home(app);
+    view->category = app->file_manager_category;
+    view->selected_place = welcome_file_manager_modern_selected_place(app);
+    view->search_active = app->file_search_editing;
+    view->search_query = app->file_search_query;
+    view->search_edit = app->file_search_editing
+        ? app->file_search_edit : app->file_search_query;
+    view->location_editing = app->file_location_editing;
+    view->location_edit = app->file_location_edit;
+    view->focus = app->file_selection.focus;
+    view->scroll = app->file_manager_modern_scroll;
+    view->nav_scroll = app->file_manager_modern_nav_scroll;
+    view->grid_view = app->file_manager_icon_view;
+    view->sort_label = welcome_file_manager_sort_label(app);
+    view->show_hidden = app->file_show_hidden;
+    view->data_available = app->file_manager_has_data;
+    view->ext_available = app->file_manager_has_ext;
+    const welcome_storage_volume_t *volume =
+        &app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_DATA];
+    view->storage_known = app->file_manager_has_data && volume->available;
+    view->storage_total = volume->total_bytes;
+    view->storage_available = volume->available_bytes;
+    view->can_back = os_file_history_peek(&app->file_manager_history, -1) != 0;
+    view->can_forward = os_file_history_peek(&app->file_manager_history, 1) != 0;
+    const char *root = app->file_manager_has_data ? "/data" : "/ext";
+    view->can_up = app->file_manager_path[0] != '\0' &&
+                   strcmp(app->file_manager_path, root) != 0;
+    view->status = app->desktop_status;
+    uint32_t entry_count = app->file_manager_entry_count;
+    if (entry_count > OS_FM_MAX_ENTRIES) entry_count = OS_FM_MAX_ENTRIES;
+    view->item_count = entry_count;
+    for (uint32_t i = 0; i < entry_count; ++i) {
+        const welcome_file_entry_t *entry = &app->file_manager_entries[i];
+        os_fm_item_t *item = &view->items[i];
+        item->name = entry->display_name;
+        item->size = entry->size;
+        item->source_index = i;
+        item->flags = (uint8_t)((entry->is_directory
+                                 ? OS_FM_ITEM_FLAG_DIRECTORY : 0U) |
+            (os_file_selection_contains(&app->file_selection, i)
+                ? OS_FM_ITEM_FLAG_SELECTED : 0U));
+        item->kind = os_fm_kind_for_name(item->name,
+                                         entry->is_directory != 0);
+    }
+}
+
+static void welcome_file_manager_modern_ensure_visible(welcome_app_t *app) {
+    if (!app || !app->file_manager_modern_ui) return;
+    os_fm_modern_view_t view;
+    welcome_file_manager_modern_fill_view(app, &view);
+    app->file_manager_modern_scroll = os_fm_scroll_for_focus(
+        &view, app->file_manager_modern_scroll);
+}
+
+static void welcome_file_manager_modern_paint(welcome_app_t *app) {
+    if (!app || !app->file_manager_modern_ui || !app->buffer ||
+        !app->buffer->pixels)
+        return;
+    os_fm_modern_view_t view;
+    welcome_file_manager_modern_fill_view(app, &view);
+    if (!app->file_manager_modern_ui_reported) {
+        printf("File Manager modern UI ready: window=%ux%u layout=%s\n",
+               app->width, app->height, "two-pane");
+        uint32_t items = os_fm_item_count(&view);
+        printf("File Manager modern first frame: place=%s path=%s view=%s items=%u\n",
+               os_fm_place_label(view.selected_place),
+               view.path ? view.path : "",
+               view.grid_view ? "grid" : "list", items);
+        fflush(stdout);
+        app->file_manager_modern_ui_reported = 1;
+    }
+    os_fm_modern_render(&view, app->buffer->pixels);
+}
+
+static void welcome_file_manager_modern_start(welcome_app_t *app) {
+    if (!app || !app->file_manager_modern_ui) return;
+    app->file_manager_category = OS_FM_CATEGORY_ALL;
+    app->file_manager_modern_scroll = 0;
+    app->file_manager_modern_nav_scroll = 0;
+    (void)welcome_settings_storage_refresh(app);
+    printf("File Manager modern start path=%s items=%u\n",
+           app->file_manager_path, app->file_manager_entry_count);
+    fflush(stdout);
+}
+
+static void welcome_file_manager_modern_place(welcome_app_t *app,
+                                              uint32_t place) {
+    if (!app || place >= OS_FM_PLACE_COUNT) return;
+    const char *home = welcome_file_manager_trash_home(app);
+    uint32_t category = OS_FM_CATEGORY_ALL;
+    char downloads[FILE_MANAGER_PATH_LIMIT];
+    const char *destination = NULL;
+    switch (place) {
+    case OS_FM_PLACE_RECENTS:
+        destination = home;
+        break;
+    case OS_FM_PLACE_IMAGES:
+    case OS_FM_PLACE_VIDEOS:
+    case OS_FM_PLACE_AUDIO:
+    case OS_FM_PLACE_DOCUMENTS:
+        destination = home;
+        category = os_fm_category_for_place(place);
+        break;
+    case OS_FM_PLACE_DOWNLOADS:
+        if (home) {
+            snprintf(downloads, sizeof(downloads), "%s/Downloads", home);
+            destination = downloads;
+        }
+        break;
+    case OS_FM_PLACE_STORAGE:
+        destination = app->file_manager_has_data ? "/data" : "/ext";
+        break;
+    case OS_FM_PLACE_EXTERNAL:
+        destination = "/ext";
+        break;
+    case OS_FM_PLACE_TRASH:
+        destination = welcome_file_manager_trash_path(app);
+        break;
+    default:
+        break;
+    }
+    if (destination) {
+        (void)welcome_file_manager_navigate(app, destination, 0);
+        if (category != OS_FM_CATEGORY_ALL && app->file_manager_path[0] &&
+            !strcmp(app->file_manager_path, home))
+            app->file_manager_category = category;
+    }
+    if (app->file_manager_category != 0U)
+        app->file_manager_modern_scroll = 0;
+    printf("File Manager modern place=%s path=%s\n",
+           os_fm_place_label(place), app->file_manager_path);
+    fflush(stdout);
+}
+
+static void welcome_file_manager_modern_clear_search(welcome_app_t *app) {
+    if (!app) return;
+    app->file_search_query[0] = '\0';
+    app->file_search_edit[0] = '\0';
+    app->file_search_editing = 0;
+    app->file_search_select_all = 0;
+    app->file_search_cursor = 0;
+    app->file_manager_modern_scroll = 0;
+    (void)welcome_file_manager_refresh(app);
+    printf("File Manager: search cleared path=%s\n", app->file_manager_path);
+    fflush(stdout);
+}
+
+static void welcome_file_manager_modern_select_all(welcome_app_t *app) {
+    if (!app) return;
+    os_fm_modern_view_t view;
+    welcome_file_manager_modern_fill_view(app, &view);
+    os_fm_item_t items[OS_FM_MAX_ENTRIES];
+    uint32_t count = os_fm_items_build(&view, items, OS_FM_MAX_ENTRIES);
+    if (count > OS_FM_MAX_ENTRIES) count = OS_FM_MAX_ENTRIES;
+    os_file_selection_clear(&app->file_selection);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t source = items[i].source_index;
+        if (source < OS_FILE_SELECTION_CAPACITY)
+            app->file_selection.selected[source] = 1;
+    }
+    if (count) {
+        app->file_selection.focus = (int32_t)items[0].source_index;
+        app->file_selection.anchor = (int32_t)items[0].source_index;
+        welcome_file_manager_modern_ensure_visible(app);
+    }
+    printf("File Manager: selected all %u\n", count);
+    fflush(stdout);
+}
+
+static void welcome_file_manager_modern_menu_anchor(welcome_app_t *app) {
+    if (!app) return;
+    if (app->pointer_x >= 0 && app->pointer_y >= 0 && app->width &&
+        app->height) {
+        app->file_menu_anchor_x = (int32_t)(
+            ((int64_t)app->pointer_x * WINDOW_WIDTH) / app->width) + 8;
+        app->file_menu_anchor_y = (int32_t)(
+            ((int64_t)app->pointer_y * WINDOW_HEIGHT) / app->height) + 8;
+    } else {
+        app->file_menu_anchor_x = -1;
+        app->file_menu_anchor_y = -1;
+    }
+}
+
+static void welcome_file_manager_modern_command(welcome_app_t *app,
+                                                uint32_t command, int32_t arg,
+                                                uint32_t time) {
+    if (!app || !app->file_manager_modern_ui) return;
+    switch (command) {
+    case OS_FM_CMD_ITEM_PRESS:
+        if (arg < 0 || (uint32_t)arg >= app->file_manager_entry_count) break;
+        if (app->control_down || app->shift_down) {
+            welcome_file_manager_select(app, (uint32_t)arg,
+                                        app->control_down, app->shift_down);
+            app->file_manager_last_click_index = -1;
+            welcome_file_manager_report_selection(app);
+        } else if (app->file_manager_last_click_index == arg &&
+                   (uint32_t)(time - app->file_manager_last_click_time) <=
+                       welcome_pointer_double_click_ms(app)) {
+            app->file_manager_last_click_index = -1;
+            welcome_file_manager_open(app, (uint32_t)arg);
+        } else {
+            welcome_file_manager_select(app, (uint32_t)arg, 0, 0);
+            app->file_manager_last_click_index = arg;
+            app->file_manager_last_click_time = time;
+            welcome_file_manager_report_selection(app);
+        }
+        break;
+    case OS_FM_CMD_ITEM_MENU:
+        if (arg < 0 || (uint32_t)arg >= app->file_manager_entry_count) break;
+        if (!os_file_selection_contains(&app->file_selection, (uint32_t)arg))
+            welcome_file_manager_select(app, (uint32_t)arg, 0, 0);
+        else
+            app->file_selection.focus = arg;
+        welcome_file_manager_modern_menu_anchor(app);
+        welcome_file_manager_begin_action(app, FILE_ACTION_MENU);
+        puts("File Manager: context menu opened");
+        fflush(stdout);
+        break;
+    case OS_FM_CMD_MENU:
+        if (arg == -1 && !app->control_down && !app->shift_down) {
+            os_file_selection_clear(&app->file_selection);
+            app->file_manager_last_click_index = -1;
+        }
+        welcome_file_manager_modern_menu_anchor(app);
+        welcome_file_manager_begin_action(app, FILE_ACTION_MENU);
+        puts("File Manager: context menu opened");
+        fflush(stdout);
+        break;
+    case OS_FM_CMD_PLACE:
+        welcome_file_manager_modern_place(app, (uint32_t)arg);
+        break;
+    case OS_FM_CMD_SEARCH_FOCUS:
+        welcome_file_manager_search_begin(app);
+        break;
+    case OS_FM_CMD_SEARCH_CLEAR:
+        welcome_file_manager_modern_clear_search(app);
+        break;
+    case OS_FM_CMD_LOCATION_EDIT:
+        welcome_file_manager_location_begin(app);
+        break;
+    case OS_FM_CMD_NAV_BACK:
+        welcome_file_manager_history_move(app, -1);
+        break;
+    case OS_FM_CMD_NAV_FORWARD:
+        welcome_file_manager_history_move(app, 1);
+        break;
+    case OS_FM_CMD_NAV_UP:
+        welcome_file_manager_parent(app);
+        break;
+    case OS_FM_CMD_SORT:
+        welcome_file_manager_toggle_sort(app);
+        break;
+    case OS_FM_CMD_VIEW_TOGGLE:
+        welcome_file_manager_set_view(app, !welcome_file_manager_grid(app));
+        break;
+    case OS_FM_CMD_HIDDEN_TOGGLE:
+        welcome_file_manager_toggle_hidden(app);
+        break;
+    case OS_FM_CMD_REFRESH:
+        (void)welcome_file_manager_refresh(app);
+        printf("File Manager: refreshed path=%s items=%u\n",
+               app->file_manager_path, app->file_manager_entry_count);
+        fflush(stdout);
+        break;
+    case OS_FM_CMD_NEW_FOLDER:
+        welcome_file_manager_begin_action(app, FILE_ACTION_NEW_FOLDER);
+        break;
+    case OS_FM_CMD_CLEAR_SELECTION:
+        os_file_selection_clear(&app->file_selection);
+        app->file_manager_last_click_index = -1;
+        break;
+    case OS_FM_CMD_FOCUS_ITEM:
+        if (arg < 0 || (uint32_t)arg >= app->file_manager_entry_count) break;
+        welcome_file_manager_select(app, (uint32_t)arg, 0, app->shift_down);
+        welcome_file_manager_modern_ensure_visible(app);
+        welcome_file_manager_report_selection(app);
+        break;
+    case OS_FM_CMD_OPEN_FOCUS:
+        if (arg < 0 || (uint32_t)arg >= app->file_manager_entry_count) break;
+        welcome_file_manager_open(app, (uint32_t)arg);
+        break;
+    case OS_FM_CMD_SELECT_ALL:
+        welcome_file_manager_modern_select_all(app);
+        break;
+    case OS_FM_CMD_RENAME:
+        welcome_file_manager_begin_action(app, FILE_ACTION_RENAME);
+        break;
+    case OS_FM_CMD_DELETE:
+        welcome_file_manager_begin_action(app, FILE_ACTION_DELETE);
+        break;
+    case OS_FM_CMD_ESCAPE:
+        if (app->file_search_query[0]) {
+            welcome_file_manager_modern_clear_search(app);
+        } else if (app->file_manager_category != 0U) {
+            app->file_manager_category = OS_FM_CATEGORY_ALL;
+            app->file_manager_modern_scroll = 0;
+            printf("File Manager modern place=%s path=%s\n",
+                   os_fm_place_label(OS_FM_PLACE_RECENTS),
+                   app->file_manager_path);
+            fflush(stdout);
+        } else {
+            welcome_file_manager_parent(app);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void welcome_file_manager_modern_pointer(welcome_app_t *app,
+                                                uint32_t button,
+                                                uint32_t time) {
+    if (!app || !app->file_manager_modern_ui) return;
+    os_fm_modern_view_t view;
+    welcome_file_manager_modern_fill_view(app, &view);
+    int32_t argument = 0;
+    os_fm_command_t command = os_fm_pointer(&view, app->pointer_x,
+        app->pointer_y, button == BUTTON_RIGHT ? 2 : 1, &argument);
+    if (command != OS_FM_CMD_NONE)
+        welcome_file_manager_modern_command(app, (uint32_t)command, argument,
+                                            time);
+}
+
+static int welcome_file_manager_modern_key(welcome_app_t *app, uint32_t key) {
+    if (!app || !app->file_manager_modern_ui) return 0;
+    os_fm_modern_view_t view;
+    welcome_file_manager_modern_fill_view(app, &view);
+    int32_t argument = 0;
+    os_fm_command_t command = os_fm_key(&view, key, app->control_down,
+        app->shift_down, app->alt_down, &argument);
+    if (command == OS_FM_CMD_NONE) return 0;
+    welcome_file_manager_modern_command(app, (uint32_t)command, argument, 0);
+    return 1;
+}
+
+static void welcome_file_manager_modern_wheel(welcome_app_t *app,
+                                              int direction) {
+    if (!app || !app->file_manager_modern_ui || !direction) return;
+    os_fm_modern_view_t view;
+    welcome_file_manager_modern_fill_view(app, &view);
+    os_fm_layout_t layout;
+    os_fm_layout(&view, &layout);
+    if (app->pointer_x >= layout.sidebar_x &&
+        app->pointer_x < layout.sidebar_x + layout.sidebar_w &&
+        app->pointer_y >= layout.sidebar_y &&
+        app->pointer_y < layout.sidebar_y + layout.sidebar_h) {
+        int64_t next = (int64_t)app->file_manager_modern_nav_scroll +
+                       (direction > 0 ? layout.place_h : -layout.place_h);
+        if (next < 0) next = 0;
+        if (next > layout.nav_scroll_max) next = layout.nav_scroll_max;
+        app->file_manager_modern_nav_scroll = (uint32_t)next;
+        printf("File Manager modern nav scroll=%u source=wheel\n",
+               app->file_manager_modern_nav_scroll);
+        fflush(stdout);
+        return;
+    }
+    uint32_t maximum = os_fm_scroll_max(&view);
+    int32_t step = view.grid_view ? layout.grid_h + layout.grid_gap
+                                  : layout.item_h;
+    int64_t next = (int64_t)app->file_manager_modern_scroll +
+                   (direction > 0 ? step : -step);
+    if (next < 0) next = 0;
+    if ((uint64_t)next > maximum) next = maximum;
+    app->file_manager_modern_scroll = (uint32_t)next;
+    printf("File Manager modern scroll=%u source=wheel\n",
+           app->file_manager_modern_scroll);
+    fflush(stdout);
+}
+
 static uint32_t welcome_scale_x(const welcome_app_t *app, uint32_t x) {
     return (uint32_t)(((uint64_t)x * app->width) / WINDOW_WIDTH);
 }
@@ -8137,6 +8567,26 @@ static void welcome_draw_text(welcome_app_t *app, const char *text,
     color = welcome_light_text_color(app, color, x, y);
     os_ui_font_draw(app->buffer->pixels, app->width, app->height, text,
                     x, y, app->width - margin, color, large);
+}
+
+static void welcome_draw_file_manager_menu_overlay(welcome_app_t *app) {
+    if (!app || !app->file_manager_mode || app->archive_mode ||
+        app->file_manager_action != FILE_ACTION_MENU)
+        return;
+    welcome_draw_fluent2_file_manager_menu(app);
+    int32_t mx, my;
+    uint32_t mw, mh;
+    welcome_file_manager_menu_geometry(app, &mx, &my, &mw, &mh);
+    (void)mw;
+    (void)mh;
+    uint32_t rows = welcome_file_manager_menu_row_count(app);
+    for (uint32_t row = 0; row < rows; ++row)
+        welcome_draw_text(app, welcome_file_manager_menu_label(app, row),
+            welcome_scale_x(app, (uint32_t)(mx + 10)),
+            welcome_scale_y(app, (uint32_t)(my + (int32_t)FILE_MENU_PADDING +
+                (int32_t)(row * FILE_MENU_ROW_HEIGHT) + 2)),
+            row + 1U == rows ? OS_FLUENT2_DARK_TEXT_TERTIARY
+                            : OS_FLUENT2_DARK_TEXT);
 }
 
 static void welcome_draw_text_line(welcome_app_t *app, const char *text,
@@ -8649,6 +9099,19 @@ static void welcome_paint(welcome_app_t *app) {
     if (app->settings_mode && app->settings_modern_ui) {
         welcome_settings_modern_paint(app);
         return;
+    }
+    if (app->file_manager_mode && app->file_manager_modern_ui) {
+        int job_active =
+            __atomic_load_n(&app->archive_job.state, __ATOMIC_ACQUIRE) != 0 ||
+            __atomic_load_n(&app->transfer_job.state, __ATOMIC_ACQUIRE) != 0;
+        if (!app->archive_mode && !app->file_manager_preview && !job_active &&
+            (app->file_manager_action == FILE_ACTION_NONE ||
+             app->file_manager_action == FILE_ACTION_MENU)) {
+            welcome_file_manager_modern_paint(app);
+            if (app->file_manager_action == FILE_ACTION_MENU)
+                welcome_draw_file_manager_menu_overlay(app);
+            return;
+        }
     }
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
@@ -10512,11 +10975,13 @@ static uint32_t welcome_clamp_dimension(int32_t value, uint32_t fallback,
 }
 
 static uint32_t welcome_min_width(const welcome_app_t *app) {
-    return app && app->settings_modern_ui ? 640U : WINDOW_MIN_WIDTH;
+    return app && (app->settings_modern_ui || app->file_manager_modern_ui)
+        ? 640U : WINDOW_MIN_WIDTH;
 }
 
 static uint32_t welcome_min_height(const welcome_app_t *app) {
-    return app && app->settings_modern_ui ? 440U : WINDOW_MIN_HEIGHT;
+    return app && (app->settings_modern_ui || app->file_manager_modern_ui)
+        ? 440U : WINDOW_MIN_HEIGHT;
 }
 
 static int welcome_resize_buffer(welcome_app_t *app, uint32_t width,
@@ -10797,6 +11262,17 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         return;
     }
     if (app->terminal_mode) return;
+    if (app->file_manager_mode && app->file_manager_modern_ui &&
+        state == WL_POINTER_BUTTON_STATE_PRESSED &&
+        (button == BUTTON_LEFT || button == BUTTON_RIGHT) &&
+        !app->archive_mode && !app->file_manager_preview &&
+        app->file_manager_action == FILE_ACTION_NONE &&
+        __atomic_load_n(&app->archive_job.state, __ATOMIC_ACQUIRE) == 0 &&
+        __atomic_load_n(&app->transfer_job.state, __ATOMIC_ACQUIRE) == 0) {
+        welcome_file_manager_modern_pointer(app, button, time);
+        welcome_present(app);
+        return;
+    }
     if (welcome_file_manager_show_places(app) && design_x >= 20 && design_x < 100 &&
         design_y >= 60 && design_y < 160 &&
         state == WL_POINTER_BUTTON_STATE_PRESSED &&
@@ -11481,6 +11957,16 @@ static void pointer_axis(void *data, struct wl_pointer *pointer,
     if (app && app->settings_mode && app->settings_modern_ui &&
         axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value) {
         welcome_settings_modern_wheel(app, value > 0 ? 1 : -1);
+        welcome_present(app);
+        return;
+    }
+    if (app && app->file_manager_mode && app->file_manager_modern_ui &&
+        axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value &&
+        !app->archive_mode && !app->file_manager_preview &&
+        app->file_manager_action == FILE_ACTION_NONE &&
+        __atomic_load_n(&app->archive_job.state, __ATOMIC_ACQUIRE) == 0 &&
+        __atomic_load_n(&app->transfer_job.state, __ATOMIC_ACQUIRE) == 0) {
+        welcome_file_manager_modern_wheel(app, value > 0 ? 1 : -1);
         welcome_present(app);
         return;
     }
@@ -12284,6 +12770,11 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
             return;
         }
         if (!app->archive_mode && !app->file_manager_preview) {
+            if (app->file_manager_modern_ui &&
+                welcome_file_manager_modern_key(app, key)) {
+                welcome_present(app);
+                return;
+            }
             if (app->control_down && app->shift_down && key == 31U) {
                 welcome_file_manager_toggle_sort(app);
             } else if (app->control_down && key == 35U) {
@@ -13005,7 +13496,8 @@ static int welcome_clipboard_auxiliary_connect(welcome_app_t *app) {
 }
 
 static int welcome_initialize(welcome_app_t *app) {
-    if (app->settings_mode && app->settings_modern_ui) {
+    if ((app->settings_mode && app->settings_modern_ui) ||
+        (app->file_manager_mode && app->file_manager_modern_ui)) {
         app->width = 960U;
         app->height = 620U;
     } else if (app->file_manager_mode) {
@@ -13226,6 +13718,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--compact-settings-ui") == 0 &&
                    !app.settings_compact_ui) {
             app.settings_compact_ui = 1;
+        } else if (strcmp(argv[i], "--compact-file-manager-ui") == 0 &&
+                   !app.file_manager_compact_ui) {
+            app.file_manager_compact_ui = 1;
         } else if (app.desktop_endpoint_handle < 0 &&
                    welcome_parse_named_handle(
                        argv[i], "--desktop-endpoint=",
@@ -13284,6 +13779,8 @@ int main(int argc, char **argv) {
         }
     }
     app.settings_modern_ui = app.settings_mode && !app.settings_compact_ui;
+    app.file_manager_modern_ui =
+        app.file_manager_mode && !app.file_manager_compact_ui;
     /* An initial xdg configure can arrive before the Settings startup
        refresh and category selection.  Do not publish that first frame:
        it would show an unselected navigation list and stale page data. */
@@ -13350,6 +13847,7 @@ int main(int argc, char **argv) {
         app.file_manager_icon_view = 1;
         app.file_manager_last_click_index = -1;
         app.file_manager_has_data = welcome_file_manager_data_available();
+        app.file_manager_has_ext = welcome_file_manager_ext_available();
         snprintf(app.file_manager_path, sizeof(app.file_manager_path),
                  "%s", app.file_manager_has_data
                      ? "/data/home" : "/ext/home");
@@ -13397,6 +13895,9 @@ int main(int argc, char **argv) {
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
         (void)welcome_accent_request(&app, OS_DESKTOP_OP_GET_ACCENT, 0);
         if (app.settings_modern_ui) welcome_settings_modern_start(&app);
+    } else if (app.file_manager_mode) {
+        if (app.file_manager_modern_ui)
+            welcome_file_manager_modern_start(&app);
     } else if (app.task_manager_mode) {
         (void)welcome_task_manager_refresh(&app);
     } else if (app.notification_center_mode) {

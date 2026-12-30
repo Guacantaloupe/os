@@ -322,6 +322,18 @@ if (($AppLaunchOnly -or $KeyboardLayoutOnly) -and
     $templateLines += 'module_path: boot():/settings-compact-ui.marker'
     $templateLines += 'module_string: test:settings-compact-ui'
 }
+# The AArch64 app-launch and keyboard-layout smokes map the whole catalog,
+# including File Manager. Keep their legacy compact File Manager geometry and
+# markers unchanged; normal AArch64 images and launches use the modern default.
+if (($AppLaunchOnly -or $KeyboardLayoutOnly) -and
+    $templateLines -notcontains 'module_string: test:file-manager-compact-ui') {
+    $fileManagerMarker = Join-Path $bootRoot 'file-manager-compact-ui.marker'
+    [IO.File]::WriteAllBytes($fileManagerMarker,
+        [byte[]](0x46,0x49,0x4C,0x45,0x2D,0x4D,0x41,0x4E,0x41,0x47,0x45,0x52,
+                 0x2D,0x43,0x4F,0x4D,0x50,0x41,0x43,0x54,0x0A))
+    $templateLines += 'module_path: boot():/file-manager-compact-ui.marker'
+    $templateLines += 'module_string: test:file-manager-compact-ui'
+}
 $templateLines += @(
     'module_path: boot():/aux-pl011-mouse.marker',
     'module_string: input:aux-pl011-mouse')

@@ -112,7 +112,9 @@
       ],
       "limitations": [
         "Evidence is a single x86-64 QEMU run of the File Manager window-controls profile; there is no two-run current-source gate and no AArch64 File Manager runtime gate.",
-        "It does not establish every File Manager operation or arbitrary filesystem contents."
+        "It does not establish every File Manager operation or arbitrary filesystem contents.",
+        "The default UI is the modern Android Files-style 960x620 shell. --compact-file-manager-ui and the test-only test:file-manager-compact-ui boot marker preserve the legacy compact layout for old coordinate QMP tests; ordinary launches use the modern default.",
+        "Host layout, filtering, hit-test and render coverage runs under the host-desktop gate; there is no QEMU runtime gate yet for the modern File Manager."
       ],
       "doc": "docs/native-file-manager.md"
     },
