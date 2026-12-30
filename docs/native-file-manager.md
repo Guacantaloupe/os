@@ -169,4 +169,11 @@ Backspace and Ctrl+A. Paths with traversal or empty components are rejected.
 - StageOnly QMP preparation: `scripts/test-file-manager-modern-qemu.ps1 -StageOnly` builds/stages a fresh `/data` seed and prints the exact QEMU command without starting QEMU. The wrapper expects `File Manager modern UI ready: window=960x620 layout=two-pane`, first-frame, place, search, view and context-menu markers, then closes with Alt+F4 and reopens through the first-run desktop File Manager icon.
 - Full QMP acceptance (requires a free QEMU slot): run the same wrapper without `-StageOnly`. It covers category/storage navigation, search, list/grid switching, the real context menu, close and desktop-icon reopen. Modern screenshots are saved as `*.file-manager-modern-*-window.ppm` next to the serial log listed by the runner output.
 
-The modern File Manager has no QEMU runtime pass yet at the time of writing; QEMU was occupied by an unrelated long-running validation. The AArch64 modern runtime path is also unverified.
+The modern File Manager passed its x86-64 QEMU/QMP acceptance on 2026-12-30
+(`Modern File Manager QMP acceptance PASS (instance 2 -> 3)`), covering
+Meta+E, the 960x620 two-pane window, Recents/grid first frame, Images
+navigation, search, list/grid switching, the real context menu, Internal
+storage navigation, Alt+F4 and desktop-icon reopen. See the
+[QEMU acceptance record](evidence/file-manager-modern-ui/20261230-qemu-pass.md).
+The compact legacy path still needs full QMP regression coverage, and the
+AArch64 modern runtime path is unverified.
