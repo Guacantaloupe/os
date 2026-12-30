@@ -177,9 +177,14 @@ Reference:
    `imm32.dll`) before serial went quiet; QMP CPU samples then found a
    user-mode spin at `0x40023be0`/`0x40023bef`, matching the `wineserver`
    executable's `cancel_terminating_thread_asyncs` loop. The immediate blocker
-   is this probable wineserver async-list spin, not host GL. **No successful OS
-   Wine OpenGL run and no Windows Blender window/GPU run exist** (see
-   [wine-graphics.md](targets/wine-graphics.md) and
+   is this probable wineserver async-list spin, not host GL. A v2 retest using
+   the candidate clock/futex/SYS_EXIT-fixed kernel and the
+   no-menubuilder profile still hit the **same wineserver PC**; the v2
+   syscall-500 sampling worked, and a winedevice threadpool worker retirement
+   preceded the spin (see
+   [the retest evidence](evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md)).
+   **No successful OS Wine OpenGL run and no Windows Blender window/GPU run
+   exist** (see [wine-graphics.md](targets/wine-graphics.md) and
    [windows-blender-volume.md](targets/windows-blender-volume.md)).
    SteamSetup is not a support claim either.
 8. **No real vendor GPU drivers.** The VirtIO-GPU path is a virtualized target.
@@ -328,7 +333,9 @@ Reference:
   `cancel_terminating_thread_asyncs` loop. The immediate blocker is therefore
   the wineserver async-list spin (the GL probe is never reached), not host GL.
   The diagnostic launcher's first sampling build produced no syscall-500
-  markers; a counter/usleep-sampled rebuild is staged. The OS still needs a
+  markers; a counter/usleep-sampled rebuild is staged. A v2 retest with the
+  candidate clock/futex/SYS_EXIT-fixed kernel still hit the same wineserver PC
+  (QMP-confirmed) after a winedevice threadpool worker retirement. The OS still needs a
   clean full-profile package, the glibc Mesa EGL/vendor environment (set by
   the launcher) and a virgl GL 4.3-capable host. See
   [wine-graphics.md](targets/wine-graphics.md),

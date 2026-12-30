@@ -280,6 +280,19 @@ Recommended order, least invasive first:
    `wineserver -f` does not make it the parent of orphaned clients and does not
    solve the OS permission issue. Use clean prefix only as a control.
 
+## 6a. Fixed-kernel retest result
+
+The 2026-12-30 run with the candidate fixed kernel
+(`build/windows-blender-gl-diag-esp-futexfix`, kernel SHA-256
+`a11c8245a8c21e65e0a6e3f6470eceb472d16e3688c79686e98e5d7a2a6f24ba`) and
+`prewarmed-no-menubuilder-trace` still produced no GL marker. QMP twice caught
+the server at the same `0x40023be0`/`0x40023bef` PC; a winedevice threadpool
+worker had retired in process 0050. The v2 syscall-500 sampling worked this
+time. Full details:
+[20261229-windows-blender-futexfix-retest.md](20261229-windows-blender-futexfix-retest.md).
+Thus the clock/futex/robust/tid/clone/execve lock fixes and the SYS_EXIT fix
+were not sufficient for this spin.
+
 ## 7. Next diagnostic (v2)
 
 The canonical `build/windows-blender-gl-diag-esp` now contains the v2 launcher

@@ -7,8 +7,9 @@ evidence, not an OS, GPU-window or Windows Blender acceptance result.
 
 - `/root/windows-blender-data-gpt.img` in the `os-w6-driver-stage` WSL distro.
 - 8,591,000,064 bytes; SHA-256 after the two 2026-12-29 OS runs, the
-  2026-12-30 host-GL/diagnostic runs and v2 diagnostic/override staging
-  `e2a208035a1795f84015c01037c2d7a8d951fcfb6b9e7ee44b8a42d5a3d5c4b2`.
+  2026-12-30 host-GL/diagnostic/fixed-kernel runs, v2 override staging and the
+  active `prewarmed-no-menubuilder-trace` profile selection:
+  `dcad2ef13a7a652b42a57c9c641ad04467ea655f1b9d6031b9cbce9f4402b13b`.
 - 8192 MiB OS_DATA GPT partition; ext4 with 1024-byte blocks and features
   `has_journal dir_index filetype extent sparse_super large_file`.
 - The shared `/root/blender-data-gpt.img` used by Krita was not modified.
@@ -132,6 +133,12 @@ future OS run; the staging script does not yet install a launcher for it.
   `WINEDLLOVERRIDES`); the v1 ESP used in the 2026-12-30 run is preserved as
   `build/windows-blender-gl-diag-esp-v1`; see
   [windows-blender-wine-diagnostics.md](../../targets/windows-blender-wine-diagnostics.md).
+- `build/windows-blender-gl-diag-esp-futexfix` — the v2 diagnostic ESP with
+  the candidate fixed kernel (kernel SHA-256
+  `a11c8245a8c21e65e0a6e3f6470eceb472d16e3688c79686e98e5d7a2a6f24ba`,
+  BLAKE2b-512
+  `78b9bb935f994b92abfad9346673b8c0ee150a6976be0204199720cc9e0487c9246ff4dcecca072bf74fc876c38d1dbe3dfca6582ca035e44aa8e7a518509585`);
+  fixed AHCI LBA48 and v2 launcher preserved; pending QEMU retest.
 - `/root/os-ovmf-wblender-vars.fd` — fresh OVMF variables copy.
 - `/root/windows-blender-data-gpt.img` — the data disk.
 

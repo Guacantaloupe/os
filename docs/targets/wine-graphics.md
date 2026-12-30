@@ -141,7 +141,10 @@ the overlay is under `build/wine-wayland-gl-overlay/`.
    spin at `0x40023be0`/`0x40023bef`, matching `wineserver`'s
    `cancel_terminating_thread_asyncs` loop. The immediate blocker is this
    probable wineserver async-list spin (the GL probe is never reached), not
-   host GL. The known-passing Linux Blender GL 4.3 run has the same GtkGLArea/
+   host GL. A v2 retest with the candidate clock/futex/SYS_EXIT-fixed kernel
+   still hit the same wineserver PC; see
+   [the retest evidence](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md).
+   The known-passing Linux Blender GL 4.3 run has the same GtkGLArea/
    `eglMakeCurrent` warnings, so they are not evidence of guest virgl failure.
    See
    [windows-blender-volume.md](windows-blender-volume.md) for the volume,

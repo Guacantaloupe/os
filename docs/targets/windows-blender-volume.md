@@ -15,8 +15,9 @@ claim.
   `os-w6-driver-stage` distro).
 - Size: 8,591,000,064 bytes; one 8192 MiB OS_DATA GPT partition at 1 MiB.
 - SHA-256 after the two 2026-12-29 OS runs, the 2026-12-30 host-GL/
-  diagnostic runs and the v2 diagnostic launcher/override-profile staging:
-  `e2a208035a1795f84015c01037c2d7a8d951fcfb6b9e7ee44b8a42d5a3d5c4b2`.
+  diagnostic/fixed-kernel runs, v2 override staging and the active
+  `prewarmed-no-menubuilder-trace` profile selection:
+  `dcad2ef13a7a652b42a57c9c641ad04467ea655f1b9d6031b9cbce9f4402b13b`.
 - Filesystem: ext4, 1024-byte blocks, feature set
   `has_journal dir_index filetype extent sparse_super large_file` (the same
   minimal feature set as the existing 4 GiB OS data images).
@@ -146,6 +147,14 @@ Limine BLAKE2b module digest updated:
   [windows-blender-wine-diagnostics.md](windows-blender-wine-diagnostics.md).
   The v1 diagnostic ESP used in the 2026-12-30 run is preserved as
   `build/windows-blender-gl-diag-esp-v1`.
+- `build/windows-blender-gl-diag-esp-futexfix` - the v2 diagnostic ESP with
+  the candidate fixed kernel (`build/isolated-x86_64-kernel/kernel.elf`,
+  SHA-256 `a11c8245a8c21e65e0a6e3f6470eceb472d16e3688c79686e98e5d7a2a6f24ba`,
+  Limine BLAKE2b-512 `78b9bb935f994b92abfad9346673b8c0ee150a6976be0204199720cc9e0487c9246ff4dcecca072bf74fc876c38d1dbe3dfca6582ca035e44aa8e7a518509585`),
+  preserving the fixed AHCI LBA48 driver and the v2 launcher. The 2026-12-30
+  retest (`build/windows-blender-gl-qemu-20261230T040752Z/`) still stopped at
+  the same wineserver PC; see
+  [the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md).
 
 Use the existing current kernel/compositor in those ESPs. The volume is
 self-contained for the Wine GUI/GL DSOs (the launcher sets `LD_LIBRARY_PATH`),

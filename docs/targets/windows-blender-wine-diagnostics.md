@@ -8,7 +8,12 @@ QMP CPU samples found a user-mode spin at `0x40023be0`/`0x40023bef`, matching
 `wineserver`'s `cancel_terminating_thread_asyncs` loop. The v1 launcher's
 syscall-500 markers did not appear; the v2 build below replaces its
 time()-based wait with a sleep counter plus `usleep` and is ready for a rerun.
-See [windows-blender-volume.md](windows-blender-volume.md) and
+A v2 retest with the candidate fixed kernel (`build/isolated-x86_64-kernel/kernel.elf`,
+`build/windows-blender-gl-diag-esp-futexfix`) still stopped at the **same
+wineserver PC** after a winedevice threadpool worker retirement; the v2
+sampling did fire this time. See
+[the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md),
+[windows-blender-volume.md](windows-blender-volume.md) and
 [the 2026-12-30 evidence](../evidence/wine-wayland-gui/20261229-windows-blender-gl-diagnostic.md).
 
 ## Artifacts
@@ -37,6 +42,12 @@ See [windows-blender-volume.md](windows-blender-volume.md) and
     is not used.
   - The v1 ESP used in the 2026-12-30 run is preserved as
     `build/windows-blender-gl-diag-esp-v1`.
+  - `build/windows-blender-gl-diag-esp-futexfix` is the copy with the candidate
+    fixed kernel `build/isolated-x86_64-kernel/kernel.elf` (SHA-256
+    `a11c8245a8c21e65e0a6e3f6470eceb472d16e3688c79686e98e5d7a2a6f24ba`,
+    Limine BLAKE2b-512
+    `78b9bb935f994b92abfad9346673b8c0ee150a6976be0204199720cc9e0487c9246ff4dcecca072bf74fc876c38d1dbe3dfca6582ca035e44aa8e7a518509585`);
+    fixed AHCI LBA48 and v2 launcher preserved; pending QEMU retest.
 - Volume copies (now v2): `/data/tests/wine-gl-launcher-diag.elf`,
   `/data/tests/wine-gl-diag.conf` (active),
   `/data/tests/wine-gl-diag-*.conf` (profiles), and the empty
@@ -92,11 +103,10 @@ Staged profiles (`config/wine-gl-diag-*.conf`, copied into
 | `clean-server` | clean | `+server,+sync,+process,err+all` |
 | `clean-sampler` | clean | `-all` (500 samples only) |
 
-The active config is currently `prewarmed-loader`. For the next diagnostic,
-select `prewarmed-no-menubuilder-trace` to test the low-risk helper bypass while
-keeping the threadpool/server trace. Select a profile without rebuilding, using
-the host-side helper (it mounts the separate Windows-Blender volume only; it
-refuses if that image is attached or used by a QEMU):
+The active config is currently `prewarmed-no-menubuilder-trace` (the lead's
+profile switch). Select another profile without rebuilding, using the host-side
+helper (it mounts the separate Windows-Blender volume only; it refuses if that
+image is attached or used by a QEMU):
 
 ```bash
 scripts/select-windows-blender-diag-profile.sh \
@@ -169,8 +179,19 @@ That requires a kernel rebuild and a new ESP; it was not done here.
   had been paused at 20:37 to extend the original 900 s timeout); it reported
   `TIMEOUT`.
 - No syscall-500 markers appeared in the v1 run. The v2 launcher and canonical
-  `build/windows-blender-gl-diag-esp` are staged, but the v2 run has not
-  happened yet.
+  `build/windows-blender-gl-diag-esp` were staged.
+- The v2/futexfix retest
+  (`build/windows-blender-gl-qemu-20261230T040752Z/`, ESP
+  `build/windows-blender-gl-diag-esp-futexfix`, fixed kernel
+  `build/isolated-x86_64-kernel/kernel.elf`, profile
+  `prewarmed-no-menubuilder-trace`) still produced no GL marker. Four processes
+  started (`wineboot.exe`, `winemenubuilder.exe`, `services.exe`,
+  `winedevice.exe`); the winemenubuilder attempt failed with 126, one
+  winedevice threadpool worker retired, and QMP caught the server at the same
+  `0x40023be0`/`0x40023bef` PC. The v2 syscall-500 sampling worked (20
+  sample-begin blocks). The run was stopped after the same-PC QMP confirmation;
+  details are in
+  [the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md).
 
 Logs and QMP samples are in
 `build/windows-blender-gl-qemu-20261230T012420Z/`; the full run summary is in
@@ -224,7 +245,7 @@ diagnostic ESP and a monitored supervisor; do not retry `egl-headless` or
      --timeout 3600 --display gtk --smp 8 --mem 4096
    ```
 
-   The active config is `prewarmed-loader`. Read the last
+   The active config is `prewarmed-no-menubuilder-trace`. Read the last
    `linux-wine-gl-diag: sample-begin`/`sample-end` block and the last WINEDEBUG
    lines before the stall. The lead's rule for loader progress applies: if new
    `Loaded L"` or other serial lines keep appearing, let it run (up to 60 min);
