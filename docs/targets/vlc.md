@@ -2,27 +2,28 @@
 
 ## Status
 
-**Root cause identified: missing x86-64 `rt_sigtimedwait` (glibc `sigwait`);
-fix built, OS retry pending.** The official Ubuntu 24.04
+**sigwaitfix verified in OS; playback now reaches EOF/decoder and hangs in
+untimed futex waits in VLC playback threads.** The official Ubuntu 24.04
 `vlc 3.0.20-3build6` package closure is pinned, assembled, and passes host
 `--version`, module-list and headless dummy-output playback probes. The
 materialized runtime was staged into `/root/blender-data-gpt.img:/vlc` on
-2026-12-29. The first OS QEMU run reached `linux-vlc: preflight PASS` but
-`vlc --version` failed with a libnuma bitmask OOM caused by the kernel's
-`sched_getaffinity` length check. After that kernel fix, the second OS run
-printed VLC 3.0.20 and `vlc --version exit status 0`; playback still failed.
-The third (probe2) run captured the complete VLC `-vv` log and showed that
-`libvlc_release()` started before the input was read. VLC's main thread uses
-glibc `sigwait()`, which is `rt_sigtimedwait` (x86-64 syscall 128); the OS did
-not implement that syscall. `sigwait()` returned immediately, VLC ignored the
-return, and the playlist/input were stopped before `cache_read` could read.
-The filesystem access module had opened successfully and logged no read/open
-error. A host LD_PRELOAD reproduction that makes `sigwait()` fail matches the
-OS sequence.  The file VFS/lseek/fstat hypotheses were therefore not the cause
-of this symptom.  The `rt_sigtimedwait` kernel fix, new launcher with a
-`sigtimedwait` probe and new ESP are built; the OS retry is pending. There is still **no successful OS
-VLC playback marker, no VLC window, no audio-device test and no GPU context in
-the OS**.
+2026-12-29. The first OS run failed at `vlc --version` with the libnuma
+`sched_getaffinity` OOM; after that kernel fix the second run passed version.
+The probe2 run identified the next blocker: the OS lacked x86-64
+`rt_sigtimedwait`, so VLC's main-thread `sigwait()` returned and the playlist
+was released before input read. The sigwaitfix kernel implements that syscall.
+The sigwaitfix OS run now passes `sigtimedwait PASS`, probe-wav, version and
+probe-wav-child.  Playback opens the WAV with filesystem access, runs wav/araw,
+reaches EOF and initializes audio output, then stops at
+`main input debug: waiting decoder fifos to empty`.  QMP shows the VLC main
+thread in the rt_sigtimedwait polling sleep, but three VLC playback threads
+blocked in untimed futex waits (`linux_futex_waiting=1`, no
+`wake_deadline`).  The playlist exit handler has not run, so no
+`pthread_kill(main, SIGTERM)` has been sent.  The remaining blocker is a
+playback-thread futex/lock wait, not file VFS and not the new syscall.  The
+VLC QEMU was released after saving the evidence; the next step is the futex
+diagnostic.  There is still **no successful OS VLC playback marker, no VLC
+window, no audio-device test and no GPU context in the OS**.
 
 Evidence:
 
@@ -47,6 +48,10 @@ Evidence:
 - [host no-sigwait reproduction](../evidence/vlc/20261230-vlc-host-no-sigwait-repro.log)
 - [glibc sigwait-to-syscall-128 disassembly](../evidence/vlc/20261230-vlc-glibc-sigwait-disasm.txt)
 - [host sigwaitfix launcher log](../evidence/vlc/20261230-vlc-host-sigwaitfix-launcher.log)
+- [sigwaitfix playback hang record](../evidence/vlc/20261230-vlc-os-sigwaitfix-hang.md)
+- [sigwaitfix live VLC log](../evidence/vlc/20261230-vlc-os-sigwaitfix-live-vlc.log)
+- [sigwaitfix QMP thread table](../evidence/vlc/20261230-vlc-os-sigwaitfix-hang-threads.txt)
+- [QMP thread-inspection procedure](../evidence/vlc/qmp-thread-inspection.md)
 
 ## Package base: no official Linux AppImage
 
@@ -371,17 +376,59 @@ Fix and new artifacts:
 
 Expected new marker `linux-vlc: sigtimedwait PASS`, then the probe-wav,
 version, probe-wav-child, and `playback opened/demux/decoder/audio-out-dummy
-PASS` markers.  The retry has not been run.  See the
+PASS` markers.  The retry was run; see the next section.  See the
 [sigwait root-cause record](../evidence/vlc/20261230-vlc-sigwait-root-cause.md).
+
+## Fourth OS run and playback-thread futex hang
+
+The sigwaitfix ESP/script run passed `linux-vlc: sigtimedwait PASS`,
+probe-wav, `vlc --version exit status 0` and probe-wav-child, but never printed
+`headless WAV playback` or `vlc-probe`.  The launcher was blocked in its
+blocking `waitpid()`; it has no timeout.  The QEMU was idle and was released
+via QMP after the evidence was saved.
+
+The live VLC log reached filesystem access, `successfully opened`, wav demux,
+araw decoder, EOF, audio-output initialization, and then:
+
+```text
+main input debug: Decoder wait done in 1500 ms
+main input debug: waiting decoder fifos to empty
+```
+
+The host success log continues with `killing decoder fourcc`, `dead input`,
+`end of playlist, exiting`.  The guest log does not, and it stopped growing.
+QMP threads showed, in VLC group 54:
+
+```text
+linux-fork  tid 54  BLOCKED  futex_waiting=0  wake_deadline=130073
+linux-clone tid 55  BLOCKED  futex_waiting=1  wake_deadline=0  futex 0x40030738
+linux-clone tid 60  BLOCKED  futex_waiting=1  wake_deadline=0  futex 0x110495990
+linux-clone tid 62  BLOCKED  futex_waiting=1  wake_deadline=0  futex 0x12cc1b0c4
+```
+
+The main thread is in the rt_sigtimedwait polling sleep (short wake deadline),
+not in a futex wait.  The three playback threads are blocked in untimed futex
+waits; no VLC thread is in the input thread's 100 ms timed `ControlPop` wait.
+The exit handler has not run, so no `pthread_kill(main, SIGTERM)` was sent and
+the main thread has no signal to receive.  This is not a missing-syscall
+failure and not file VFS: the file path reached EOF and decoded.  It is a
+playback-thread lock/futex wait.  No VLC code or kernel fix for this new
+blocker is claimed here; the next diagnostic is the futex/Krita A1 path.
+
+Evidence: [hang record](../evidence/vlc/20261230-vlc-os-sigwaitfix-hang.md),
+[live VLC log](../evidence/vlc/20261230-vlc-os-sigwaitfix-live-vlc.log),
+[QMP thread table](../evidence/vlc/20261230-vlc-os-sigwaitfix-hang-threads.txt),
+[QMP thread-inspection procedure](../evidence/vlc/qmp-thread-inspection.md).
 
 Remaining OS work:
 
-1. Retry the x86-64 Wayland-only profile with the sigwaitfix ESP
-   (`build/wayland-only-vlc-esp-sigwaitfix`) and
-   `build/run-wsl-qemu-vlc-sigwaitfix.sh`; require the `sigtimedwait PASS`
-   marker, the probe-wav markers and the headless playback markers in the OS
-   serial log.  The probe2 run identified the missing x86-64
-   `rt_sigtimedwait`; the fix is built and the retry is pending.
+1. Resolve the VLC playback-thread untimed futex/lock wait using the
+   futex/Krita A1 diagnostic.  Then rebuild the kernel while keeping the
+   affinity and x86-64 `rt_sigtimedwait` changes, update the VLC ESP, and
+   rerun `build/run-wsl-qemu-vlc-sigwaitfix.sh`.  The sigwaitfix run verified
+   `sigtimedwait PASS` and reached EOF/wav/araw/audio output, but hung at
+   `waiting decoder fifos to empty` with three playback threads blocked in
+   untimed futex waits.
 2. Wayland GUI: add Ubuntu's `qtwayland5` package (Qt5 Wayland platform plugin;
    its dependency closure is not in the current no-recommends set), set
    `QT_PLUGIN_PATH`, add a GUI launcher mode, and test a real window, input and
@@ -405,5 +452,5 @@ Remaining OS work:
 8. Integrate VLC and its media handlers into the Desktop Session app catalog.
 
 The system-apps VLC row remains "Partial (OS staged; version passes;
-`rt_sigtimedwait` fix built; playback retry pending)" until the sigwaitfix OS
-retry produces the headless playback markers.
+`sigtimedwait` verified; playback hangs in untimed futex waits)" until the
+futex fix and VLC retry produce the headless playback markers.

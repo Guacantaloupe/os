@@ -134,6 +134,8 @@ that point, so the old unblock/reblock assertion would terminate the process.
 
 The VLC launcher's default probe checks `sigtimedwait({SIGUSR1}, 100 ms)` with
 SIGUSR1 blocked: Linux returns EAGAIN after the timeout, while a missing
-syscall returns ENOSYS immediately. The VLC signal-wait investigation and the
-host LD_PRELOAD reproduction are in the
+syscall returns ENOSYS immediately.  The sigwaitfix VLC OS run passed this
+marker, and its main thread then blocked in the syscall as intended.  The
+subsequent playback hang was in unrelated untimed futex waits.  The VLC
+signal-wait investigation and the host LD_PRELOAD reproduction are in the
 [VLC sigwait root-cause record](evidence/vlc/20261230-vlc-sigwait-root-cause.md).

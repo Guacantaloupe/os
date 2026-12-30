@@ -39,12 +39,12 @@
   SHA-256 is
   `22685af3d64740fe61bebf1f32eef4447d0774125045a87c8caf69091c97c155`.
   After the kernel `sched_getaffinity` fix, the second OS run reached
-  `vlc --version exit status 0`; the third (probe2) run captured the full VLC
-  log.  The filesystem access opened successfully, but VLC's main thread
-  `sigwait()` failed because x86-64 `rt_sigtimedwait` was missing, so
-  `libvlc_release()` stopped the playlist before `cache_read`.  The kernel now
-  has the syscall and the launcher has a `sigtimedwait` probe; the OS retry is
-  pending.  The VLC window, audio and GPU context remain pending.  See
+  `vlc --version exit status 0`; the probe2 run identified the missing x86-64
+  `rt_sigtimedwait`.  The sigwaitfix run passed `sigtimedwait PASS` and VLC
+  reached filesystem open, wav/araw decode, EOF and audio output, then hung
+  at `waiting decoder fifos to empty`; QMP showed three VLC playback threads
+  blocked in untimed futex waits.  The VLC QEMU was released for the futex
+  diagnostic.  The VLC window, audio and GPU context remain pending.  See
   [VLC evidence](evidence/vlc/20261229-vlc-os-staging.txt) and
   [VLC target](targets/vlc.md).
 - **Windows Blender OS bring-up preconditions.** An 8 GiB OS_DATA volume with
@@ -94,13 +94,11 @@
   missing `rt_sigtimedwait`.** Ubuntu 24.04 `vlc 3.0.20-3build6` and 195 pinned
   `.deb` packages were assembled into a glibc-2.39 host runtime; host
   `--version`, module-list and headless WAV dummy-output probes pass.  The
-  runtime is staged at `/data/vlc`; the third OS run showed the filesystem
-  access succeeded but VLC's main `sigwait()` failed because x86-64
-  `rt_sigtimedwait` was missing, so the playlist was stopped before
-  `cache_read`.  The syscall and a launcher probe are built; the sigwaitfix OS
-  retry is pending.  No playback, window, audio or GPU success exists yet.
-  UID/preload, Qt Wayland, audio and GPU remain open.  See
-  [VLC target](targets/vlc.md).
+  runtime is staged at `/data/vlc`; the sigwaitfix run verified the
+  `rt_sigtimedwait` syscall but playback then hung in untimed futex waits in
+  the playback threads.  No playback, window, audio or GPU success exists
+  yet.  The futex/Krita diagnostic is the next step; UID/preload, Qt Wayland,
+  audio and GPU remain open.  See [VLC target](targets/vlc.md).
 - **Chrome/VS Code/OBS readiness audit and pins.** Official package versions,
   sizes, SHA-256 values and minimum glibc requirements were pinned and checked
   with `scripts/check-linux-app-pins.py` (25/25 checks pass). The audit

@@ -1,0 +1,24 @@
+GREETING {"QMP": {"version": {"qemu": {"micro": 2, "minor": 2, "major": 8}, "package": "Debian 1:8.2.2+ds-0ubuntu1.20"}, "capabilities": ["oob"]}}
+threads_ptr=0xffff8000001c00d0 thread_count=22
+[00] ptr=0xffff8000001c02f0 name='boot' tid=1 gid=1 state=RUNNING rip=0x0 cpu=130059 wake_deadline=0 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[01] ptr=0xffff8000001e53f0 name='thread-reaper' tid=2 gid=2 state=BLOCKED rip=0x0 cpu=1 wake_deadline=0 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[02] ptr=0xffff800000242be0 name='acpi-work' tid=6 gid=6 state=BLOCKED rip=0x0 cpu=0 wake_deadline=0 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[03] ptr=0xffff80000027eb80 name='tcpip_thread' tid=20 gid=20 state=BLOCKED rip=0x0 cpu=18 wake_deadline=130072 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[04] ptr=0xffff8000002a3c80 name='netdev-netif-retire' tid=21 gid=21 state=BLOCKED rip=0x0 cpu=24 wake_deadline=130068 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[05] ptr=0xffff8000002c8d80 name='lwip-sock-close' tid=22 gid=22 state=BLOCKED rip=0x0 cpu=76 wake_deadline=130066 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[06] ptr=0xffff8000002efe10 name='irq-supervisor' tid=25 gid=25 state=BLOCKED rip=0x400000 cpu=3 wake_deadline=0 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[07] ptr=0xffff800000316850 name='ahci-dma-test' tid=26 gid=26 state=BLOCKED rip=0x400000 cpu=385 wake_deadline=0 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[08] ptr=0xffff80000033cba0 name='e1000-rx-poll' tid=27 gid=27 state=BLOCKED rip=0x0 cpu=74 wake_deadline=130068 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[09] ptr=0xffff800001e55a20 name='uart-echo' tid=42 gid=42 state=BLOCKED rip=0x400000 cpu=6 wake_deadline=0 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[10] ptr=0xffff800000399020 name='linux-smoke' tid=31 gid=31 state=BLOCKED rip=0x22a8c0 cpu=96 wake_deadline=130069 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[11] ptr=0xffff800001cccbc0 name='virtio-gpu-2d-x86_64' tid=32 gid=32 state=BLOCKED rip=0x400090 cpu=180 wake_deadline=130069 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[12] ptr=0xffff800001cf2ce0 name='linux-wayland-compositor' tid=33 gid=33 state=BLOCKED rip=0x6003429c cpu=390 wake_deadline=130070 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[13] ptr=0xffff800001d32be0 name='driver-control-service' tid=34 gid=34 state=BLOCKED rip=0x400000 cpu=0 wake_deadline=0 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[14] ptr=0xffff800001d57ce0 name='os-process-metrics' tid=35 gid=35 state=BLOCKED rip=0x0 cpu=0 wake_deadline=0 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[15] ptr=0xffff800001d7cde0 name='os-app-manager' tid=36 gid=36 state=BLOCKED rip=0x0 cpu=1 wake_deadline=0 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[16] ptr=0xffff800001da1ee0 name='os-wayland-input-method' tid=37 gid=37 state=BLOCKED rip=0x6003429c cpu=75 wake_deadline=130072 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[17] ptr=0xffff800001dd6b80 name='wayland-welcome' tid=38 gid=38 state=BLOCKED rip=0x6003429c cpu=77 wake_deadline=130072 futex_wait=0 futex_addr=0x0 bitset=0x0 timed_out=0
+[18] ptr=0xffff800001e1b3c0 name='linux-fork' tid=54 gid=54 state=BLOCKED rip=0x6001f530 cpu=2254 wake_deadline=130073 futex_wait=0 futex_addr=0x100234700 bitset=0x0 timed_out=0
+[19] ptr=0xffff800004b26be0 name='linux-clone' tid=55 gid=54 state=BLOCKED rip=0x100158afd cpu=3 wake_deadline=0 futex_wait=1 futex_addr=0x40030738 bitset=0xffffffff timed_out=0
+[20] ptr=0xffff800004b4bce0 name='linux-clone' tid=62 gid=54 state=BLOCKED rip=0x100158afd cpu=3 wake_deadline=0 futex_wait=1 futex_addr=0x12cc1b0c4 bitset=0xffffffff timed_out=0
+[21] ptr=0xffff800004b70de0 name='linux-clone' tid=60 gid=54 state=BLOCKED rip=0x100158afd cpu=3 wake_deadline=0 futex_wait=1 futex_addr=0x110495990 bitset=0xffffffff timed_out=0

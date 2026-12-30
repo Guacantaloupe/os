@@ -1,5 +1,12 @@
 # VLC third OS run: root cause is a missing rt_sigtimedwait, not file VFS
 
+> Follow-up: the sigwaitfix OS run passed `sigtimedwait PASS` and reached
+> WAV/araw decode, EOF and audio output, then hung in three untimed VLC
+> playback-thread futex waits.  See the
+> [sigwaitfix hang record](20261230-vlc-os-sigwaitfix-hang.md) for the QMP
+> thread-table evidence.  The missing-syscall fix is verified; the remaining
+> blocker is the playback futex/thread wait.
+
 ## Third OS run (probe2)
 
 The probe2 run produced the complete VLC `-vv` log.  Markers:

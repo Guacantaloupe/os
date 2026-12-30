@@ -1,0 +1,134 @@
+[000000004000b530] main libvlc debug: VLC media player - 3.0.20 Vetinari
+[000000004000b530] main libvlc debug: Copyright © 1996-2023 the VideoLAN team
+[000000004000b530] main libvlc debug: revision 3.0.20-0-g6f0d0ab126b
+[000000004000b530] main libvlc debug: configured with ./configure  '--build=x86_64-linux-gnu' '--prefix=/usr' '--includedir=${prefix}/include' '--mandir=${prefix}/share/man' '--infodir=${prefix}/share/info' '--sysconfdir=/etc' '--localstatedir=/var' '--disable-option-checking' '--disable-silent-rules' '--libdir=${prefix}/lib/x86_64-linux-gnu' '--runstatedir=/run' '--disable-maintainer-mode' '--disable-dependency-tracking' '--disable-debug' '--config-cache' '--disable-update-check' '--enable-fast-install' '--docdir=/usr/share/doc/vlc' '--with-binary-version=3.0.20-3build6' '--enable-a52' '--enable-aa' '--enable-aribsub' '--enable-avahi' '--enable-bluray' '--enable-caca' '--enable-chromaprint' '--enable-chromecast' '--enable-dav1d' '--enable-dbus' '--enable-dca' '--enable-dvbpsi' '--enable-dvdnav' '--enable-faad' '--enable-flac' '--enable-fluidsynth' '--enable-freetype' '--enable-fribidi' '--enable-gles2' '--enable-gnutls' '--enable-harfbuzz' '--enable-jack' '--enable-kate' '--enable-libass' '--enable-libmpeg2' '--enable-libxml2' '--enable-lirc' '--enable-mad' '--enable-matroska' '--enable-mod' '--enable-mpc' '--enable-mpg123' '--enable-mtp' '--enable-ncurses' '--enable-notify' '--enable-ogg' '--enable-opus' '--enable-pulse' '--enable-qt' '--enable-realrtsp' '--enable-samplerate' '--enable-sftp' '--enable-shine' '--enable-shout' '--enable-skins2' '--enable-soxr' '--enable-spatialaudio' '--enable-speex' '--enable-srt' '--enable-svg' '--enable-svgdec' '--enable-taglib' '--enable-theora' '--enable-twolame' '--enable-upnp' '--enable-vdpau' '--enable-vnc' '--enable-vorbis' '--enable-x264' '--enable-x265' '--enable-zvbi' '--with-kde-solid=/usr/share/solid/actions/' '--disable-aom' '--disable-crystalhd' '--disable-d3d11va' '--disable-decklink' '--disable-directx' '--disable-dsm' '--disable-dxva2' '--disable-fdkaac' '--disable-fluidlite' '--disable-freerdp' '--disable-goom' '--disable-gst-decode' '--disable-libplacebo' '--disable-libtar' '--disable-live555' '--disable-macosx' '--disable-macosx-avfoundation' '--disable-macosx-qtkit' '--disable-mfx' '--disable-microdns' '--disable-opencv' '--disable-projectm' '--disable-schroedinger' '--disable-sdl-image' '--disable-sndio' '--disable-sparkle' '--disable-telx' '--disable-vpx' '--disable-vsxu' '--disable-wasapi' '--enable-alsa' '--enable-dc1394' '--enable-dv1394' '--enable-linsys' '--enable-nfs' '--enable-udev' '--enable-v4l2' '--enable-wayland' '--enable-vcd' '--enable-smbclient' '--disable-oss' '--enable-mmx' '--enable-sse' '--disable-neon' '--disable-altivec' '--disable-omxil' 'build_alias=x86_64-linux-gnu' 'CFLAGS=-g -O2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -ffile-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=. -flto=auto -ffat-lto-objects -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fdebug-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=/usr/src/vlc-3.0.20-3build6 ' 'LDFLAGS=-Wl,-Bsymbolic-functions -flto=auto -ffat-lto-objects -Wl,-z,relro -Wl,-z,now' 'CPPFLAGS=-Wdate-time -D_FORTIFY_SOURCE=3' 'CXXFLAGS=-g -O2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -ffile-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=. -flto=auto -ffat-lto-objects -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fdebug-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=/usr/src/vlc-3.0.20-3build6 ' 'OBJCFLAGS=-g -O2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -ffile-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=. -flto=auto -ffat-lto-objects -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fdebug-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=/usr/src/vlc-3.0.20-3build6'
+[000000004000b530] main libvlc debug: searching plug-in modules
+[000000004000b530] main libvlc debug: loading plugins cache file /usr/lib/x86_64-linux-gnu/vlc/plugins/plugins.dat
+[000000004000b530] main libvlc warning: cannot read /usr/lib/x86_64-linux-gnu/vlc/plugins/plugins.dat: No such file or directory
+[000000004000b530] main libvlc debug: recursively browsing `/usr/lib/x86_64-linux-gnu/vlc/plugins'
+[000000004000b530] main libvlc debug: loading plugins cache file /data/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins/plugins.dat
+[000000004000b530] main libvlc warning: cannot read /data/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins/plugins.dat: No such file or directory
+[000000004000b530] main libvlc debug: recursively browsing `/data/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins'
+[000000004000b530] main libvlc debug: plug-ins loaded: 505 modules
+[000000004000b530] main libvlc debug: opening config file (/data/users/vlc/config/vlc/vlcrc)
+[000000004000b880] main logger debug: looking for logger module matching "any": 4 candidates
+[000000004000b880] main logger debug: using logger module "console"
+[000000004000b530] main libvlc debug: translation test: code is "C"
+[0000000040031880] main keystore debug: looking for keystore module matching "memory": 4 candidates
+[0000000040031880] main keystore debug: using keystore module "memory"
+[000000004000b530] main libvlc debug: CPU has capabilities MMX MMXEXT SSE SSE2 SSSE3 SSE4.1 SSE4.2 FPU 
+[00000000400305f0] main playlist debug: creating audio output
+[000000004026e5c0] main audio output debug: looking for audio output module matching "dummy": 5 candidates
+[000000004026e5c0] main audio output debug: using audio output module "adummy"
+[00000000400305f0] main playlist debug: keeping audio output
+[0000000040270400] main interface debug: looking for interface module matching "hotkeys,none": 17 candidates
+[0000000040270400] main interface debug: using interface module "hotkeys"
+[00000000402707b0] main interface debug: looking for interface module matching "globalhotkeys,none": 17 candidates
+[00000000402707b0] main interface debug: no interface modules matched
+[00000000402707b0] main interface error: no suitable interface module
+[0000000114000c30] main input debug: Creating an input for preparsing 'vlc-probe.wav'
+[000000004000b530] main libvlc error: interface "globalhotkeys,none" initialization failed
+[00000000402707b0] main interface debug: looking for interface module matching "dummy": 17 candidates
+[00000000402707b0] dummy interface: using the dummy interface module...
+[00000000402707b0] main interface debug: using interface module "dummy"
+[00000000400305f0] main playlist debug: processing request item: null, node: Playlist, skip: 0
+[00000000400305f0] main playlist debug: rebuilding array of current - root Playlist
+[00000000400305f0] main playlist debug: rebuild done - 1 items, index -1
+[00000000400305f0] main playlist debug: starting playback of new item
+[00000000400305f0] main playlist debug: resyncing on vlc-probe.wav
+[00000000400305f0] main playlist debug: vlc-probe.wav is at 0
+[00000000400305f0] main playlist debug: creating new input thread
+[0000000124000c90] main input debug: Creating an input for 'vlc-probe.wav'
+[000000011c000c30] main meta fetcher debug: looking for meta fetcher module matching "any": 1 candidates
+[000000011c000c30] lua meta fetcher debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/meta/fetcher
+[0000000124000c90] main input debug: using timeshift granularity of 50 MiB
+[0000000124000c90] main input debug: using default timeshift path
+[000000011c000c30] lua meta fetcher debug: Trying Lua scripts in /usr/lib/x86_64-linux-gnu/vlc/lua/meta/fetcher
+[000000011c000c30] lua meta fetcher debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/meta/fetcher
+[0000000124000c90] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' gives access `file' demux `any' path `/data/users/vlc/tmp/vlc-probe.wav'
+[000000011c000c30] main meta fetcher debug: no meta fetcher modules matched
+[000000011c000c30] main art finder debug: looking for art finder module matching "any": 2 candidates
+[000000012c000fb0] main input source debug: creating demux: access='file' demux='any' location='/data/users/vlc/tmp/vlc-probe.wav' file='/data/users/vlc/tmp/vlc-probe.wav'
+[000000012c001150] main demux debug: looking for access_demux module matching "file": 16 candidates
+[00000000400305f0] main playlist debug: requesting art for new input thread
+[000000011c000c30] lua art finder debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/meta/art
+[000000012c001150] main demux debug: no access_demux modules matched
+[000000012c0015e0] main stream debug: creating access: file:///data/users/vlc/tmp/vlc-probe.wav
+[000000012c0015e0] main stream debug:  (path: /data/users/vlc/tmp/vlc-probe.wav)
+[000000012c0015e0] main stream debug: looking for access module matching "file": 28 candidates
+[000000011c000c30] lua art finder debug: Trying Lua scripts in /usr/lib/x86_64-linux-gnu/vlc/lua/meta/art
+[000000011c000c30] lua art finder debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/meta/art
+[000000012c0015e0] main stream debug: using access module "filesystem"
+[000000012c001930] main stream debug: looking for stream_filter module matching "prefetch,cache_read": 26 candidates
+[000000012c001930] cache_read stream debug: Using stream method for AStream*
+[000000012c001930] cache_read stream debug: starting pre-buffering
+[000000011c000c30] main art finder debug: no art finder modules matched
+[000000012c001930] cache_read stream debug: received first data after 150 ms
+[000000012c001930] cache_read stream debug: pre-buffering done 1024 bytes in 0s - 3 KiB/s
+[000000012c001930] main stream debug: using stream_filter module "cache_read"
+[000000012cc01d80] main stream debug: looking for stream_filter module matching "any": 26 candidates
+[000000011c000c30] main meta fetcher debug: looking for meta fetcher module matching "any": 1 candidates
+[000000012cc01d80] lua stream debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/playlist
+[000000011c000c30] lua meta fetcher debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/meta/fetcher
+[000000012cc01d80] lua stream debug: Trying Lua scripts in /usr/lib/x86_64-linux-gnu/vlc/lua/playlist
+[000000012cc01d80] lua stream debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/playlist
+[000000011c000c30] lua meta fetcher debug: Trying Lua scripts in /usr/lib/x86_64-linux-gnu/vlc/lua/meta/fetcher
+[000000011c000c30] lua meta fetcher debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/meta/fetcher
+[000000012cc01d80] main stream debug: no stream_filter modules matched
+[000000012cc02660] main stream_directory debug: looking for stream_directory module matching "any": 1 candidates
+[000000012cc02660] main stream_directory debug: no stream_directory modules matched
+[000000012c000fb0] main input source debug: attachment of directory-extractor failed for file:///data/users/vlc/tmp/vlc-probe.wav
+[000000011c000c30] main meta fetcher debug: no meta fetcher modules matched
+[000000011c000c30] main art finder debug: looking for art finder module matching "any": 2 candidates
+[000000012cc01d80] main stream debug: looking for stream_filter module matching "record": 26 candidates
+[000000012cc01d80] main stream debug: using stream_filter module "record"
+[000000012c000fb0] main input source debug: creating demux: access='file' demux='any' location='/data/users/vlc/tmp/vlc-probe.wav' file='/data/users/vlc/tmp/vlc-probe.wav'
+[000000012c001150] main demux debug: looking for demux module matching "any": 54 candidates
+[000000011c000c30] lua art finder debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/meta/art
+[000000012c001150] wav demux debug: chunk: fcc=`fmt ` size=16
+[000000012c001150] wav demux debug: format: 0x0001, fourcc: araw, channels: 1, freq: 44100 Hz, bitrate: 86Ko/s, blockalign: 2, bits/samples: 16, extra size: 0
+[000000012c001150] wav demux debug: found Raw audio audio format
+[000000012c001150] wav demux debug: chunk: fcc=`data` size=22050
+[000000011c000c30] lua art finder debug: Trying Lua scripts in /usr/lib/x86_64-linux-gnu/vlc/lua/meta/art
+[000000011c000c30] lua art finder debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/meta/art
+[0000000124000c90] main input debug: selecting program id=0
+[000000012c001150] main demux debug: using demux module "wav"
+[000000011c000c30] main art finder debug: no art finder modules matched
+[0000000124000c90] main input debug: looking for a subtitle file in /data/users/vlc/tmp/
+[000000012cc1a8a0] main decoder debug: looking for audio decoder module matching "any": 20 candidates
+[000000012cc1a8a0] araw decoder debug: samplerate:44100Hz channels:1 bits/sample:16
+[000000012cc1a8a0] main decoder debug: using audio decoder module "araw"
+[000000011c01a060] main demux meta debug: looking for meta reader module matching "any": 2 candidates
+[000000011c01a060] lua demux meta debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/meta/reader
+[000000011c01a060] lua demux meta debug: Trying Lua scripts in /usr/lib/x86_64-linux-gnu/vlc/lua/meta/reader
+[000000011c01a060] lua demux meta debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/meta/reader
+[000000011c01a060] main demux meta debug: no meta reader modules matched
+[0000000124000c90] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[0000000124000c90] main input debug: Buffering 0%
+[0000000124000c90] main input debug: Buffering 5%
+[00000000400305f0] main playlist debug: reusing audio output
+[0000000124000c90] main input debug: Buffering 10%
+[0000000124000c90] main input debug: Buffering 15%
+[0000000124000c90] main input debug: Buffering 20%
+[0000000124000c90] main input debug: EOF reached
+[0000000124000c90] main input debug: Stream buffering done (200 ms in 410 ms)
+[000000004026e5c0] main audio output debug: output 'f32l' 44100 Hz Mono frame=1 samples/4 bytes
+[0000000114001660] main volume debug: looking for audio volume module matching "any": 2 candidates
+[0000000114001660] main volume debug: using audio volume module "float_mixer"
+[000000004026e5c0] main audio output debug: input 's16l' 44100 Hz Mono frame=1 samples/2 bytes
+[0000000114000cb0] main audio filter debug: looking for audio filter module matching "scaletempo": 16 candidates
+[0000000114000cb0] scaletempo audio filter debug: format: 44100 rate, 1 nch, 4 bps, fl32
+[0000000114000cb0] scaletempo audio filter debug: params: 30 stride, 0.200 overlap, 14 search
+[0000000114000cb0] scaletempo audio filter debug: 1.000 scale, 1323.000 stride_in, 1323 stride_out, 1059 standing, 264 overlap, 617 search, 2204 queue, fl32 mode
+[0000000114000cb0] main audio filter debug: using audio filter module "scaletempo"
+[000000004026e5c0] main audio output debug: conversion: 's16l'->'f32l' 44100 Hz->44100 Hz Mono->Mono
+[0000000114003530] main audio converter debug: looking for audio converter module matching "any": 9 candidates
+[0000000114003530] audio_format audio converter debug: s16l->f32l, bits per sample: 16->32
+[0000000114003530] main audio converter debug: using audio converter module "audio_format"
+[000000004026e5c0] main audio output debug: conversion pipeline complete
+[000000004026e5c0] main audio output debug: conversion: 'f32l'->'f32l' 44100 Hz->44100 Hz Mono->Mono
+[000000004026e5c0] main audio output debug: conversion pipeline complete
+[00000001140038f0] main audio resampler debug: looking for audio resampler module matching "any": 4 candidates
+[00000001140038f0] main audio resampler debug: using audio resampler module "samplerate"
+[0000000124000c90] main input debug: Decoder wait done in 1500 ms
+[0000000124000c90] main input debug: waiting decoder fifos to empty
