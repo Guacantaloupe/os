@@ -10,6 +10,12 @@
  * The AppImage tree and its non-baseline DSOs live on the /data image; the
  * base glibc loader/libc remain boot modules.  The system libraries in
  * /data/blender/lib are shared with the existing Blender runtime image.
+ *
+ * GUI default (A2): software Qt Quick and OpenGLRenderer=none, with a
+ * one-time backup of the original Krita config files.  Hardware GL is an
+ * explicit opt-in via -HardwareGl at build time or KRITA_HARDWARE_GL=1 at
+ * runtime.  Headless GPU probes remain hardware-GL unless -SoftwareBackend is
+ * requested.
  */
 #define _GNU_SOURCE
 
@@ -23,6 +29,8 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "linux_krita_raster_config.h"
 
 #define KRITA_ROOT "/data/krita"
 #if defined(KRITA_GUI)
@@ -78,6 +86,16 @@ static void set_env(const char *name, const char *value)
     }
     printf("linux-krita: env %s=%s\n", name, value);
     fflush(stdout);
+}
+
+static int hardware_gl_opt_in(void)
+{
+#if defined(KRITA_HARDWARE_GL_DEFAULT)
+    return 1;
+#else
+    const char *value = getenv("KRITA_HARDWARE_GL");
+    return value != NULL && value[0] != '\0' && strcmp(value, "0") != 0;
+#endif
 }
 
 static void plugin_mmap_probe(void)
@@ -138,6 +156,22 @@ int main(int argc, char **argv)
     }
     (void)chmod(HOME_DIR "/run", 0700);
 
+#ifdef KRITA_GUI
+    /*
+     * The A2 default: a visible Krita window requires both Krita's raster
+     * renderer and Qt's software Quick/RHI window path.  The launcher enforces
+     * this on every GUI launch, including a freshly created or restarted data
+     * image; the original files are backed up once next to the config.
+     */
+    if (hardware_gl_opt_in()) {
+        marker("linux-krita: raster-config skipped (hardware GL opt-in)\n");
+    } else if (krita_ensure_raster_config(HOME_DIR "/config") != 0) {
+        marker("linux-krita: raster-config FAIL\n");
+    } else {
+        marker("linux-krita: raster-config ensured\n");
+    }
+#endif
+
     set_env("HOME", HOME_DIR);
     set_env("USER", "krita");
     set_env("LOGNAME", "krita");
@@ -162,6 +196,10 @@ int main(int argc, char **argv)
     set_env("LIBGL_DRIVERS_PATH", SYSTEM_LIB "/dri");
     set_env("GBM_BACKENDS_PATH", SYSTEM_LIB "/gbm");
     set_env("MESA_LOADER_DRIVER_OVERRIDE", "virtio_gpu");
+#ifdef KRITA_GUEST_LLVMPIPE
+    set_env("LIBGL_ALWAYS_SOFTWARE", "1");
+    unsetenv("MESA_LOADER_DRIVER_OVERRIDE");
+#endif
     set_env("QT_OPENGL", "desktop");
     set_env("__EGL_VENDOR_LIBRARY_FILENAMES",
             "/data/blender/egl_vendor.json");
@@ -171,6 +209,21 @@ int main(int argc, char **argv)
     set_env("QT_QPA_PLATFORM", "wayland");
     set_env("EGL_PLATFORM", "wayland");
     set_env("WAYLAND_DISPLAY", WAYLAND_SOCKET);
+    {
+        int software_quick = 0;
+#if defined(KRITA_GUI) || defined(KRITA_SOFTWARE_BACKEND)
+        software_quick = 1;
+#endif
+        if (hardware_gl_opt_in()) software_quick = 0;
+        if (software_quick) {
+            set_env("QSG_RHI_BACKEND", "software");
+            set_env("QT_QUICK_BACKEND", "software");
+        } else if (hardware_gl_opt_in()) {
+            unsetenv("QSG_RHI_BACKEND");
+            unsetenv("QT_QUICK_BACKEND");
+            marker("linux-krita: hardware GL opt-in (software Quick disabled)\n");
+        }
+    }
     set_env("XKB_CONFIG_ROOT", "/data/blender/share/xkb");
     set_env("XKB_DEFAULT_LAYOUT", "us");
     set_env("FONTCONFIG_FILE", "/data/fonts/fonts.conf");
@@ -179,7 +232,12 @@ int main(int argc, char **argv)
     set_env("KRITA_DISABLE_TEMPORARY_APP_EVENTS_PROCESSING_WORKAROUND", "1");
     set_env("KRITA_NO_COMPATIBILITY_PROFILE_WORKAROUND", "1");
 #ifdef KRITA_DIAGNOSTICS
-    set_env("QT_LOGGING_RULES", "krita.opengl=true");
+    /* The startup QT_LOGGING_RULES environment parser uses semicolons;
+     * QLoggingCategory::setFilterRules() in the probe uses newlines. */
+    set_env("QT_LOGGING_RULES",
+            "qt.qpa.*=true;"
+            "qt.rhi.*=true;"
+            "krita.opengl=true");
 #endif
 
     printf("linux-krita: waiting for %s\n", WAYLAND_SOCKET);
@@ -234,6 +292,7 @@ int main(int argc, char **argv)
     }
 #ifdef KRITA_GUI_TRACE
     pid_t waited;
+    unsigned int trace_samples = 0;
     for (;;) {
         waited = waitpid(child, &status, WNOHANG);
         if (waited == child) break;
@@ -244,7 +303,11 @@ int main(int argc, char **argv)
         sleep(15);
         marker("linux-krita: trace sample\n");
         (void)syscall(500);
-        (void)syscall(501);
+        /* The per-CPU/TLB sample stays at 15s. The full thread-table dump is
+         * heavier on the serial console; keep it quarterly (60s) so the
+         * diagnostic run is not throttled by its own logging. */
+        if ((++trace_samples % 4U) == 0U)
+            (void)syscall(501);
     }
 #else
     pid_t waited = waitpid(child, &status, 0);

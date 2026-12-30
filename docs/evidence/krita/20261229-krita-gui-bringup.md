@@ -1,5 +1,11 @@
 # Krita 6.0.5 GUI bring-up (Wayland fractional-scale fix)
 
+> **Display status superseded (2026-12-30):** the OS now shows Krita's full UI
+> through the A2 software-Qt/SHM workaround
+> ([record](20261230-krita-605-a2-software-shm.md)).  This 2026-12-29 record
+> remains for the fractional-scale fix and the earlier startup bring-up;
+> hardware-GL rendering remains blocked.
+
 - Date: 2026-12-29
 - Headless Krita status: **PASS** (GPU context and PNG export; see
   [the headless record](20261229-krita-605-os-gpu.md))

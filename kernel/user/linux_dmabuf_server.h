@@ -25,6 +25,12 @@ typedef struct {
     uint32_t format;
     int inverted;
     int swap_red_blue;
+    /* Raw client zwp_linux_buffer_params values before normalization. */
+    uint32_t raw_format;
+    uint64_t raw_modifier;
+    uint32_t raw_planes;
+    uint32_t raw_offset;
+    uint32_t raw_flags;
 } os_linux_dmabuf_view_t;
 
 /* Version 4 requires an identified DRM or software udmabuf device. */

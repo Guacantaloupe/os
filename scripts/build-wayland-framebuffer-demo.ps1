@@ -1,7 +1,8 @@
 param(
     [ValidateSet('x86_64', 'aarch64')]
     [string]$Architecture = 'x86_64',
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [switch]$SurfaceDiagnostics
 )
 
 $ErrorActionPreference = 'Stop'
@@ -281,7 +282,9 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) |
 $wallpaperHeader = Join-Path (Split-Path -Parent $output) 'os-blue-wallpaper.h'
 python 'scripts/generate-desktop-wallpaper.py' --header $wallpaperHeader
 if ($LASTEXITCODE) { throw 'Could not generate the desktop wallpaper header.' }
-& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+$compositorDiagArgs = @()
+if ($SurfaceDiagnostics) { $compositorDiagArgs += '-DWAYLAND_SURFACE_DIAG=1' }
+& $clang @compositorDiagArgs "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
     '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated '-I' (Split-Path -Parent $output) `
@@ -304,7 +307,7 @@ foreach ($part in @(
     @{ Source = 'kernel/user/linux_dmabuf_smoke.c'; Object = (Join-Path (Split-Path -Parent $dmabufServerObject) "dmabuf-smoke-$Architecture.o") },
     @{ Source = $dmabufProtocolSource; Object = $dmabufProtocolObject }
 )) {
-    & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    & $clang @compositorDiagArgs "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
         '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
         '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' $uapi `
         '-idirafter' "$resourceDir/include" `

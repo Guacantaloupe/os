@@ -122,6 +122,32 @@ void smp_debug_dump(void) {
             kprintf(" sys=user");
         kprintf("]");
     }
+    /* Lockless TLB-shootdown visibility: a request update published by
+     * smp_tlb_shootdown_user_range() is complete only after every target has
+     * acknowledged its NMI. If a target never acknowledges, the initiator
+     * spins with interrupts disabled and the whole guest can stop. Report
+     * the outstanding targets without taking the shootdown or scheduler
+     * locks so the sampler still works in that state. */
+    uint64_t tlb_seq = __atomic_load_n(&tlb_next_seq, __ATOMIC_ACQUIRE);
+    uint32_t tlb_unacked = 0;
+    uint64_t tlb_age = 0;
+    for (int i = 0; i < cpu_count; i++) {
+        percpu_t *pc = &cpus[i];
+        if (!pc->online) continue;
+        uint64_t request = __atomic_load_n(&pc->tlb_request_seq,
+                                           __ATOMIC_ACQUIRE);
+        uint64_t ack = __atomic_load_n(&pc->tlb_ack_seq, __ATOMIC_ACQUIRE);
+        if (tlb_seq && request == tlb_seq && ack != tlb_seq) {
+            tlb_unacked |= 1U << i;
+            uint64_t tick = pc->tlb_request_tick;
+            if (tick && apic_ticks() - tick > tlb_age)
+                tlb_age = apic_ticks() - tick;
+        }
+    }
+    if (tlb_seq && tlb_unacked &&
+        tlb_seq == __atomic_load_n(&tlb_next_seq, __ATOMIC_ACQUIRE))
+        kprintf(" tlb-pending seq=%lu unacked=%08x age=%lu",
+                tlb_seq, tlb_unacked, tlb_age);
     kprintf("\n");
 }
 
@@ -215,12 +241,14 @@ void smp_tlb_shootdown_user_range(uint64_t root, uint64_t start,
     vmm_tlb_invalidate_local(root, start, pages);
 
     percpu_t *self = percpu_self();
+    uint64_t request_tick = apic_ticks();
     for (int i = 0; i < cpu_count; ++i) {
         percpu_t *pc = &cpus[i];
         if (!pc->online || pc == self) continue;
         pc->tlb_request_root = root;
         pc->tlb_request_start = start;
         pc->tlb_request_pages = pages;
+        pc->tlb_request_tick = request_tick;
         __atomic_store_n(&pc->tlb_request_seq, seq, __ATOMIC_RELEASE);
         apic_send_tlb_shootdown(pc->lapic_id);
     }

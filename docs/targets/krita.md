@@ -2,20 +2,24 @@
 
 ## Status
 
-**Headless GPU context, Krita PNG export and 94 MB gmic plugin mapping PASS.
-GUI host probe PASS; OS GUI Wayland lifetime fixed, OS window/input not yet.**
-The official Krita 6.0.5 AppImage starts under the OS Wayland compositor, and
-its kritarunner probe reports `virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop
-GPU))`, desktop GL 4.2 Compatibility, GLSL 4.20, and a successful Krita PNG
-export.  The launcher returns `linux-krita: krita-probe PASS` with a 2326-byte
-PNG.  The host GUI probe creates a visible `MainWindow#1` (1280x800), an active
-view and an `Unnamed` 640x480 document, then exits.  On the OS, the first GUI
-attempt failed with a Wayland fractional-scale lifetime error; that compositor
-bug is fixed and the GUI connection now stays up.  Under TCG the GUI has not
-yet reached its main event loop within about 45 minutes, so OS window/input
-acceptance remains open.  Latest records:
-[headless validation](../evidence/krita/20261229-krita-605-os-gpu.md) and
-[GUI bring-up](../evidence/krita/20261229-krita-gui-bringup.md).
+**OS GUI display: PASS via A2 software-Qt/SHM workaround.
+Hardware-GL GUI/canvas: BLOCKED (real GL 4.2 Core context succeeds; raw/client
+dmabuf bytes are zero).  Headless GPU context, PNG export and 94 MB gmic
+mapping PASS; host GUI probe PASS.**
+
+Krita 6.0.5's OS GUI displays its full window through SHM when
+`OpenGLRenderer=none` is combined with `QSG_RHI_BACKEND=software` and
+`QT_QUICK_BACKEND=software` (A2).  This is a display workaround, not a
+GPU/hardware-GL pass.  In the real-GL B run, Qt creates an OpenGL 4.2 Core
+context on Mesa virgl/D3D12, but Krita's dmabuf raw producer bytes and the
+compositor snapshot are both black; compositor import/copy is ruled out.
+Input, KRA save, catalog integration and hardware-GL rendering remain open.
+The 2026-12-29 GUI bring-up below is historical; its no-window result is
+superseded for display by A2.  Latest records:
+[A2 software-SHM](../evidence/krita/20261230-krita-605-a2-software-shm.md),
+[hardware-GL next plan](../evidence/krita/20261230-krita-605-hardware-gl-next-plan.md),
+[headless validation](../evidence/krita/20261229-krita-605-os-gpu.md), and
+[earlier GUI bring-up](../evidence/krita/20261229-krita-gui-bringup.md).
 
 Krita 6.0.5 is the current Wayland-capable baseline.  Krita 6.0.4 was only a
 bring-up step; see [the earlier record](../evidence/krita/20261228-krita-host-probe.md).
@@ -63,7 +67,11 @@ Files:
 
 - `tests/krita_probe.py`
 - `tests/linux_krita_launcher.c`
+- `tests/linux_krita_raster_config.c`, `tests/linux_krita_raster_config.h`
+- `tests/test_linux_krita_raster_config.c`
 - `scripts/build-linux-krita-launcher.ps1`
+- `scripts/stage-linux-krita-raster-config.sh`,
+  `scripts/stage-linux-krita-raster-config.py`
 
 ## OS staging
 
@@ -93,9 +101,13 @@ the Blender runtime plus Krita 6.0.5:
   contains the host-initialized Krita GUI resource tree
   `/data/users/krita/share/krita` (about 81 MB, including a 34 MB
   `resourcecache.sqlite`) and `cache/krita`.  The config directory contains
-  `kritarc`, `kritarunnerrc`, and `kritadisplayrc` with
-  `OpenGLRenderer=desktop`, `canvasState=OPENGL_SUCCESS`, and
-  `canvasSurfaceBitDepthMode=8bit`.
+  `kritarc`, `kritarunnerrc`, and `kritadisplayrc`.  The original display
+  configuration was `OpenGLRenderer=desktop`, `canvasState=OPENGL_SUCCESS`,
+  and `canvasSurfaceBitDepthMode=8bit`.  The accepted A2 workaround sets
+  `OpenGLRenderer=none` in `kritarc` and `kritadisplayrc` (other lines remain
+  unchanged; `kritarunnerrc` is not used by the GUI).  The shared image has
+  this staged, and both the GUI launcher and
+  `scripts/stage-linux-krita-raster-config.sh` ensure it with backups.
 
 The image is 87% used, about 512 MB free.
 
@@ -121,6 +133,14 @@ Environment highlights:
 - three Krita probe workaround variables are set, but strings show they are
   not present in the 6.0.4/6.0.5 binaries (they are newer-source variables) and
   currently have no effect; `KRITA_OPENGL_DEBUG` is removed from normal runs.
+- GUI default: `QSG_RHI_BACKEND=software` and `QT_QUICK_BACKEND=software`;
+  `OpenGLRenderer=none` is auto-ensured with a one-time
+  `<file>.os-raster-backup`.  Non-GUI headless probes remain hardware-GL by
+  default; `-SoftwareBackend` explicitly forces software for them.
+- Hardware-GL opt-in: `-HardwareGl` at build time or `KRITA_HARDWARE_GL=1` at
+  runtime (skips software Qt and the config-ensure policy).  The B diagnostic
+  ESP remains a hardware-GL variant; restore the original Krita config before a
+  full hardware-canvas test.
 
 No Blender GL 4.3-version override is applied to Krita.
 
@@ -156,7 +176,69 @@ caused by the missing shared-mime-info database; staging
 `/data/krita/usr/share/mime` fixed Krita's export filters while Qt
 `QImage.save()` had already worked.
 
+## OS GUI display: A2 workaround and hardware-GL block
+
+The 2026-12-30 A2 run combined `OpenGLRenderer=none` with the software Qt
+Quick/RHI window path.  The result is an SHM Krita window, not a dmabuf window:
+
+| Run | Krita renderer | Qt Quick/RHI | Window buffer / result |
+| --- | --- | --- | --- |
+| A1 | `none` | hardware | dmabuf, client `0/256`, QMP black |
+| earlier software-Qt-only | `desktop` | software | dmabuf, QMP black |
+| B | `desktop` | hardware | dmabuf, raw/client `0/256`, QMP black |
+| **A2** | **`none`** | **software** | **SHM, client `252/256`, full Krita UI** |
+
+![Krita 6.0.5 OS GUI via A2 software-Qt/SHM](../evidence/krita/20261230-krita-605-a2-software-shm.png)
+
+The compositor recorded 10 SHM Krita commits (`client_nonblack` 252–256/256,
+scene/present 256/256) and no Krita dmabuf commits.  QMP showed the complete
+Krita UI, including toolbars, canvas and dockers.  Details and logs:
+[A2 record](../evidence/krita/20261230-krita-605-a2-software-shm.md).
+
+**Hardware GL remains BLOCKED.**  In B, Mesa/Qt created an OpenGL 4.2 Core
+context on `virgl (D3D12, RTX 4060)`, and the compositor accepted valid
+ARGB8888/modifier-0/single-plane linear dmabufs, yet every raw and client sample
+was zero.  The import/copy path is therefore not the cause; the issue is in
+Krita/Qt's client rendering or GPU/export synchronization.  A temporary
+swrast/kms_swrast DRI-symlink attempt did not create any more GL: this EGL
+loads `libgallium` directly and failed at `egl: failed to create dri2 screen`
+without opening a driver file.  It was rolled back.  See the
+[hardware-GL isolation plan](../evidence/krita/20261230-krita-605-hardware-gl-next-plan.md).
+
+## Persistence and opt-in behavior
+
+The accepted default is implemented in the GUI launcher and is host-tested:
+
+- the GUI launcher sets the software Qt environment and ensures
+  `OpenGLRenderer=none` in both config files before Krita starts; existing
+  files are backed up once to `<file>.os-raster-backup`; this happens on every
+  GUI launch, including a newly created or restarted data image;
+- `scripts/stage-linux-krita-raster-config.sh` provides the repeatable
+  host-side image-build/restart path (`apply`, `inspect`, `restore`) with a
+  full host backup; its `apply` is idempotent;
+- hardware GL is explicit: build with `-HardwareGl` or set
+  `KRITA_HARDWARE_GL=1`; both skip software Qt and the config-ensure policy.
+  Because the shared image is staged to `none`, restore the original config
+  before a full hardware-canvas test.
+
+```text
+scripts/stage-linux-krita-raster-config.sh apply
+scripts/stage-linux-krita-raster-config.sh inspect
+scripts/stage-linux-krita-raster-config.sh restore [BACKUP_DIR]
+powershell -File scripts/build-linux-krita-launcher.ps1 -OutputDirectory <dir> -Gui -Trace
+powershell -File scripts/build-linux-krita-launcher.ps1 -OutputDirectory <dir> -Gui -Trace -Diagnostics -HardwareGl
+```
+
+A2 was obtained with the explicit software-Qt ESP5 plus manually staged config.
+The new default launcher path and auto-ensure code were compiled and unit-tested
+on the host but have not yet been exercised in a new QEMU; the next OS run
+should confirm the `linux-krita: raster-config ...` markers.
+
 ## GUI bring-up
+
+> **Historical (2026-12-29):** this section records the earlier bring-up and
+> fractional-scale fix.  The no-window status below is superseded for display
+> by the A2 result above; hardware GL remains blocked.
 
 A `-Gui` launcher mode runs
 `krita --nosplash --new-image RGBA,U8,800,600` and uses
@@ -188,25 +270,29 @@ reproduce it.  Details, logs and images are in the
 
 The remaining OS blockers are:
 
-- **GUI**: no accepted Krita window, canvas rendering, input, KRA save path, or
-  app-catalog integration.  The headless and host GUI probes are not OS GUI
-  acceptance.
-- **Startup time**: the complete headless probe needed about 11 minutes in the
-  latest run under TCG; the GUI has not shown a window within about 57 minutes.
-  The host completes the GUI probe in seconds.
+- **Hardware-GL GUI/canvas**: no accepted GPU-rendered Krita window or canvas.
+  A2 provides a visible software workaround; the real-GL path still commits zero
+  dmabuf content.  The software window is not a GPU acceptance.  See the
+  [hardware-GL isolation plan](../evidence/krita/20261230-krita-605-hardware-gl-next-plan.md).
+- **Software GUI completeness**: A2 display is accepted, but keyboard/pointer
+  input, canvas/brush correctness, KRA save and Desktop Session app-catalog
+  integration remain unverified.
+- **Startup time**: the A2 window mapped after roughly 50 minutes under TCG;
+  the host completes the full GUI probe in seconds.  Faster virtualization and
+  startup profiling remain open.
 
 ## Next work
 
-1. Diagnose the GUI initialization stall directly: sample Krita thread
-   user-RIP/task state periodically and symbolize hot addresses in the
-   Krita/Qt libraries.
-2. Reproduce and fix the Linux process-lock stall if it recurs; use the new
-   spinlock owner diagnostics to identify the holder.
-3. Make a GUI run survive beyond one hour and let QML/Qt initialization finish
-   to distinguish extreme slowness from a permanent stall.
-4. Integrate Krita with the Desktop Session app catalog and a data-disk launcher.
-5. Consider a faster virtualisation path (WHPX/KVM where available) for GUI
+1. Execute the minimal hardware-GL isolation ladder in the
+   [offline design](../evidence/krita/20261230-krita-605-hardware-gl-next-plan.md)
+   (plain Qt window, QQuickWindow, QOpenGLWidget, glFinish/glReadPixels versus
+   raw dmabuf, then Krita canvas/profile and virgl/D3D12 only if needed).
+2. Validate the new default GUI launcher auto-ensure path in the next OS QEMU
+   run; stage a hardware-GL variant only for raw-zero investigation.
+3. Verify input, canvas drawing, KRA save and Desktop Session app-catalog
+   integration with the A2 window.
+4. Consider a faster virtualisation path (WHPX/KVM where available) for GUI
    acceptance; TCG startup is the current dominant obstacle.
 
-Krita completion, VLC, OBS, Chrome, VS Code, Windows Blender, complete Fluent 2,
-GPU resource reclamation and clean GL 4.3 remain open.
+Krita hardware-GL completion, VLC, OBS, Chrome, VS Code, Windows Blender,
+complete Fluent 2, GPU resource reclamation and clean GL 4.3 remain open.

@@ -6,6 +6,34 @@
 >
 > 本页是当前状态快照；支持声明以支持矩阵为准。历史条目如与后续条目冲突，以后续条目和矩阵为准。
 
+## 2026-12-30 更新
+
+- **Krita OS GUI display PASS via A2 software workaround.** Krita 6.0.5 now
+  displays its full window through SHM using `OpenGLRenderer=none` together
+  with `QSG_RHI_BACKEND=software` and `QT_QUICK_BACKEND=software`.  The
+  compositor recorded only SHM Krita commits with
+  `client_nonblack=252/256` (initial frames `256/256`); QMP showed the complete
+  Krita UI.  This is a display workaround, not a GPU/hardware-GL pass.  See
+  [A2 evidence](evidence/krita/20261230-krita-605-a2-software-shm.md) and the
+  [Krita target](targets/krita.md).
+- **Krita hardware GL remains BLOCKED.** In the real-GL B run Qt created an
+  OpenGL 4.2 Core context on Mesa `virgl (D3D12, RTX 4060)`, but the dmabuf raw
+  bytes and the compositor snapshot were both `0/256`; compositor import/copy
+  is ruled out.  The remaining fault is in Krita/Qt client rendering or
+  GPU/export synchronization.  A temporary swrast/kms_swrast DRI-symlink
+  attempt was not used by this EGL (it loads `libgallium` directly and failed
+  to create the DRI2 screen) and was rolled back.  Headless GPU/PNG export
+  remains PASS.  The offline next-isolation design is in the
+  [hardware-GL plan](evidence/krita/20261230-krita-605-hardware-gl-next-plan.md).
+- **Krita default/persistence.** The GUI launcher now defaults to software Qt
+  and auto-ensures `OpenGLRenderer=none` on every GUI launch with a one-time
+  `<file>.os-raster-backup`; this covers newly created or restarted data images.
+  Hardware GL is explicit via `-HardwareGl` or `KRITA_HARDWARE_GL=1`.  The
+  reusable host path is `scripts/stage-linux-krita-raster-config.sh`
+  (`apply`/`inspect`/`restore`).  The A2 config and host backup remain staged
+  (not restored); the new launcher auto-ensure path was compiled and
+  unit-tested on the host and still needs a future QEMU marker check.
+
 ## 2026-12-29 更新
 
 - **Linux `SYS_EXIT` thread/wait semantics fixed.** x86-64 `SYS_exit` now ends
@@ -44,7 +72,12 @@
   reached filesystem open, wav/araw decode, EOF and audio output, then hung
   at `waiting decoder fifos to empty`; QMP showed three VLC playback threads
   blocked in untimed futex waits.  The VLC QEMU was released for the futex
-  diagnostic.  The VLC window, audio and GPU context remain pending.  See
+  diagnostic.  The `--no-audio` diagnostic passed, narrowing the normal hang
+  to the audio decoder/ES/output path; the default acceptance ESP/launcher
+  remain unchanged.  The normal futex-word capture is the next step;
+  audio-path parameter variants (avcodec, no-stretch, aout-file,
+  resampler-ugly, clock-sync0) are prepared as independent diagnostic ESPs.
+  The VLC window, audio and GPU context remain pending.  See
   [VLC evidence](evidence/vlc/20261229-vlc-os-staging.txt) and
   [VLC target](targets/vlc.md).
 - **Windows Blender OS bring-up preconditions.** An 8 GiB OS_DATA volume with
@@ -65,7 +98,8 @@
   minutes when the host QEMU display path delivered signal 1; the guest did not
   reach `sitecustomize`. The earlier 37-minute run remains evidence of a guest
   hang, but clone3 is ruled out. A rerun with a stable host display is pending;
-  no Krita window exists in the OS yet.
+  no Krita window exists in the OS yet.  **Superseded for OS display by the
+  2026-12-30 A2 entry above; hardware GL remains BLOCKED.**
 - **Linux Blender clean GL 4.3 headless pass.** The official Blender 5.2.6
   headless probe now reports `BLENDER_GPU_VERSION 4.3 (Core Profile) Mesa
   26.3.1` with no `MESA_GL_VERSION_OVERRIDE`, `virgl (D3D12 (NVIDIA GeForce RTX
@@ -91,14 +125,16 @@
   pixel-format selection. No OS Wine OpenGL run or Windows Blender run exists.
   See [Wine graphics target](targets/wine-graphics.md).
 - **VLC host bring-up passes; OS staging/version pass, playback blocked by
-  missing `rt_sigtimedwait`.** Ubuntu 24.04 `vlc 3.0.20-3build6` and 195 pinned
+  untimed futex waits.** Ubuntu 24.04 `vlc 3.0.20-3build6` and 195 pinned
   `.deb` packages were assembled into a glibc-2.39 host runtime; host
   `--version`, module-list and headless WAV dummy-output probes pass.  The
   runtime is staged at `/data/vlc`; the sigwaitfix run verified the
-  `rt_sigtimedwait` syscall but playback then hung in untimed futex waits in
-  the playback threads.  No playback, window, audio or GPU success exists
-  yet.  The futex/Krita diagnostic is the next step; UID/preload, Qt Wayland,
-  audio and GPU remain open.  See [VLC target](targets/vlc.md).
+  `rt_sigtimedwait` syscall but its normal playback then hung in untimed
+  futex waits.  The `--no-audio` diagnostic passed, so the normal hang is in
+  the audio decoder/ES/output path.  No playback, window, audio or GPU
+  success exists yet.  The normal futex-word capture is the next step;
+  UID/preload, Qt Wayland, audio and GPU remain open.  See
+  [VLC target](targets/vlc.md).
 - **Chrome/VS Code/OBS readiness audit and pins.** Official package versions,
   sizes, SHA-256 values and minimum glibc requirements were pinned and checked
   with `scripts/check-linux-app-pins.py` (25/25 checks pass). The audit
@@ -112,7 +148,8 @@
   glibc pthread `clone3` calls succeeding (flags `0x3d0f00`, result TID, 1–2
   ticks), so the earlier `0x103523afd` hot sample was a stale user return RIP
   rather than a kernel stall. The long GUI run is being repeated while
-  per-thread syscall/blocking state is collected.
+  per-thread syscall/blocking state is collected.  **Superseded by the
+  2026-12-30 A2 display entry above; hardware GL remains BLOCKED.**
 
 ## 2026-12-24 更新
 

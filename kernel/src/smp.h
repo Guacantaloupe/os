@@ -30,6 +30,7 @@ typedef struct percpu {
     uint64_t tlb_request_root;
     uint64_t tlb_request_start;
     uint64_t tlb_request_pages;
+    uint64_t tlb_request_tick; /* debug: apic_ticks when the request was sent */
     thread_t idle_thread;
     uint64_t idle_stack[IDLE_STACK_SIZE / 8];
 #if defined(__aarch64__)

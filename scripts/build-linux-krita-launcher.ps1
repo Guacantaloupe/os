@@ -2,18 +2,30 @@ param(
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
     [switch]$VersionOnly,
     [switch]$Diagnostics,
+    [switch]$SoftwareBackend,
+    [switch]$HardwareGl,
+    [switch]$GuestLlvmpipe,
     [switch]$Gui,
     [switch]$Trace
 )
 
 # Build the static glibc x86-64 Linux launcher used as the OS boot module
-# linux:smoke for the Krita on Wayland/virtio-gpu compatibility gate.  It does
-# not modify the official Krita 6.0.5 AppImage tree; it runs kritarunner with
-# the Krita probe script and reports the Qt/OpenGL stack and PNG batch export.
+# linux:smoke for the Krita on Wayland/virtio-gpu compatibility gate.
+#
+# GUI default (the accepted A2 workaround):
+#   - QSG_RHI_BACKEND=software and QT_QUICK_BACKEND=software;
+#   - ensure OpenGLRenderer=none in kritadisplayrc/kritarc with a one-time
+#     <file>.os-raster-backup and line-preserving edits.
+# Hardware GL is an explicit opt-in: -HardwareGl (compile-time variant) or
+# KRITA_HARDWARE_GL=1 in the launcher environment.  The non-GUI headless GPU
+# probe stays hardware-GL by default unless -SoftwareBackend is requested.
 
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $root
+if ($HardwareGl -and $SoftwareBackend) {
+    throw '-HardwareGl and -SoftwareBackend are mutually exclusive.'
+}
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 
@@ -43,8 +55,12 @@ foreach ($relative in $required) {
 }
 
 $source = Join-Path $root 'tests/linux_krita_launcher.c'
+$configSource = Join-Path $root 'tests/linux_krita_raster_config.c'
 $stem = if ($Gui) { if ($Trace) { 'krita-gui-trace' } else { 'krita-gui' } } elseif ($VersionOnly) { 'krita-version' } else { 'krita' }
 if ($Diagnostics) { $stem += '-diag' }
+if ($SoftwareBackend) { $stem += '-software' }
+if ($HardwareGl) { $stem += '-hardware' }
+if ($GuestLlvmpipe) { $stem += '-llvmpipe' }
 $image = Join-Path $output "$stem-launcher.elf"
 $log = Join-Path $output "$stem-launcher-build.log"
 $compileArguments = @(
@@ -55,7 +71,10 @@ if ($Gui) { $compileArguments += '-DKRITA_GUI=1' }
 if ($Trace) { $compileArguments += '-DKRITA_GUI_TRACE=1' }
 if ($VersionOnly) { $compileArguments += '-DKRITA_VERSION_ONLY=1' }
 if ($Diagnostics) { $compileArguments += '-DKRITA_DIAGNOSTICS=1' }
-$compileArguments += @('-o', $image, $source, '-fuse-ld=lld')
+if ($SoftwareBackend) { $compileArguments += '-DKRITA_SOFTWARE_BACKEND=1' }
+if ($HardwareGl) { $compileArguments += '-DKRITA_HARDWARE_GL_DEFAULT=1' }
+if ($GuestLlvmpipe) { $compileArguments += '-DKRITA_GUEST_LLVMPIPE=1' }
+$compileArguments += @('-o', $image, $source, $configSource, '-fuse-ld=lld')
 $oldPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 & $clang @compileArguments *> $log
@@ -85,6 +104,17 @@ $mode = if ($Gui -and $Trace) { 'krita GUI with 15s syscall-500 thread/RIP sampl
 } else {
     'kritarunner __main__ with --gl --export'
 }
+if ($SoftwareBackend) {
+    $mode += ' (QSG_RHI_BACKEND=software, QT_QUICK_BACKEND=software; explicit)'
+} elseif ($Gui -and -not $HardwareGl) {
+    $mode += ' (GUI default software Quick; KRITA_HARDWARE_GL=1 opts out)'
+}
+if ($HardwareGl) {
+    $mode += ' (hardware GL opt-in variant)'
+}
+if ($GuestLlvmpipe) {
+    $mode += ' (guest LIBGL_ALWAYS_SOFTWARE=1)'
+}
 $probe = if ($Gui) { '/data/krita/probes/sitecustomize.py' } elseif ($VersionOnly) {
     '(none)'
 } else {
@@ -108,6 +138,11 @@ $manifest = @(
     'Krita root: /data/krita (official 6.0.5 AppImage tree)',
     "Probe: $probe",
     "Mode: $mode",
+    "Software Quick: default for GUI unless hardware GL opt-in (explicit force: $SoftwareBackend)",
+    "Hardware GL variant: $HardwareGl (also KRITA_HARDWARE_GL=1 runtime opt-in)",
+    "Launcher raster-config ensure: GUI and not hardware GL opt-in (.os-raster-backup)",
+    "Guest llvmpipe: $GuestLlvmpipe",
+    "Diagnostics startup Qt logging: $Diagnostics",
     'GL43 diagnostic override: false (Krita uses the host GL 4.2 capset)',
     'UTF-8 locale: C.UTF-8 via /data/locale',
     $expected

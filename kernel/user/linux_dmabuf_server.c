@@ -131,6 +131,17 @@ static struct wl_resource *import_buffer(struct wl_client *client,
         return NULL;
     }
     dmabuf_plane_t *plane = &params->planes[0];
+#if defined(WAYLAND_SURFACE_DIAG)
+    unsigned int plane_count = 0;
+    for (unsigned int plane_index = 0; plane_index < 4; ++plane_index)
+        if (params->mask & (1U << plane_index)) ++plane_count;
+    printf("Wayland dmabuf params raw_format=0x%08x raw_modifier=0x%016llx "
+           "width=%d height=%d stride=%u offset=%u plane_count=%u "
+           "plane_mask=0x%x flags=0x%x\n",
+           format, (unsigned long long)plane->modifier, width, height,
+           plane->stride, plane->offset, plane_count, params->mask, flags);
+    fflush(stdout);
+#endif
     if (flags & ~ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT || plane->modifier != 0) {
         if (!id) zwp_linux_buffer_params_v1_send_failed(resource);
         else wl_resource_post_error(resource,
@@ -190,7 +201,23 @@ static struct wl_resource *import_buffer(struct wl_client *client,
         .inverted = !!(flags & ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT),
         .swap_red_blue = format == OS_DRM_FORMAT_XBGR8888 ||
                          format == OS_DRM_FORMAT_ABGR8888,
+        .raw_format = format,
+        .raw_modifier = plane->modifier,
+        .raw_planes = 1,
+        .raw_offset = plane->offset,
+        .raw_flags = flags,
     };
+#if defined(WAYLAND_SURFACE_DIAG)
+    printf("Wayland dmabuf import accepted raw_format=0x%08x raw_modifier=0x%016llx "
+           "width=%d height=%d stride=%u offset=%u planes=1 flags=0x%x "
+           "plane_mask=0x%x normalized=0x%08x swap_rb=%d inverted=%d "
+           "sync=DMA_BUF_IOCTL_SYNC_READ+END map=mmap egl_image=no\n",
+           format, (unsigned long long)plane->modifier, width, height,
+           plane->stride, plane->offset, flags, params->mask,
+           buffer->view.format, buffer->view.swap_red_blue,
+           buffer->view.inverted);
+    fflush(stdout);
+#endif
     params->mask &= ~1U;
     wl_resource_set_implementation(wl_buffer, &buffer_impl, buffer, buffer_free);
     return wl_buffer;
@@ -333,6 +360,15 @@ void os_linux_dmabuf_finish(os_linux_dmabuf_server_t *server) {
 }
 
 int os_linux_dmabuf_begin(struct wl_resource *resource, os_linux_dmabuf_view_t *view) {
+#if defined(WAYLAND_SURFACE_DIAG)
+    static int wayland_dmabuf_path_announced;
+    if (!wayland_dmabuf_path_announced) {
+        wayland_dmabuf_path_announced = 1;
+        printf("Wayland dmabuf path: accepted buffers are single-plane, linear modifier 0; "
+               "CPU mmap with DMA_BUF_IOCTL_SYNC READ/READ+END; no EGLImage\n");
+        fflush(stdout);
+    }
+#endif
     if (!resource || !view ||
         !wl_resource_instance_of(resource, &wl_buffer_interface, &buffer_impl)) return 0;
     dmabuf_buffer_t *buffer = wl_resource_get_user_data(resource);

@@ -1239,7 +1239,92 @@ struct surface_state {
     char activation_pending_app_id[WL_DEMO_ACTIVATION_APP_ID_BYTES];
     int activation_pending;
     int activation_pending_app_id_set;
+#if defined(WAYLAND_SURFACE_DIAG)
+    uint32_t diag_commit_count;
+    uint32_t diag_frame_callbacks_sent;
+    uint32_t diag_damage_requests;
+    uint8_t diag_buffer_kind;
+    uint32_t diag_modifier;
+    uint32_t diag_raw_format;
+    uint64_t diag_raw_modifier;
+    uint32_t diag_raw_planes;
+    int32_t diag_raw_stride;
+    uint32_t diag_raw_offset;
+    uint32_t diag_raw_flags;
+    uint32_t diag_raw_nonblack;
+    uint32_t diag_raw_sampled;
+#endif
 };
+
+#if defined(WAYLAND_SURFACE_DIAG)
+static int wayland_diag_is_krita(const surface_state_t *surface) {
+    if (!surface) return 0;
+    return strstr(surface->title, "Krita") != NULL ||
+           strstr(surface->title, "krita") != NULL ||
+           strstr(surface->app_id, "Krita") != NULL ||
+           strstr(surface->app_id, "krita") != NULL;
+}
+
+static const char *wayland_diag_role(const surface_state_t *surface) {
+    if (!surface) return "none";
+    if (surface->is_cursor) return "cursor";
+    if (surface->is_drag_icon) return "drag-icon";
+    if (surface->is_popup || surface->xdg_popup_resource) return "popup";
+    if (surface->is_subsurface || surface->subsurface_parent) return "subsurface";
+    if (surface->xdg_toplevel_resource) return "toplevel";
+    return "surface";
+}
+
+static int wayland_diag_named(const surface_state_t *surface) {
+    if (!surface) return 0;
+    return surface->xdg_toplevel_resource || surface->xdg_popup_resource ||
+           surface->title[0] || surface->app_id[0];
+}
+
+static int wayland_diag_should_log(const surface_state_t *surface,
+                                   uint32_t count, uint32_t first,
+                                   uint32_t every) {
+    if (!wayland_diag_named(surface)) return 0;
+    if (count <= first) return 1;
+    return every && (count % every) == 0;
+}
+
+static void wayland_diag_log_frame_cb(surface_state_t *surface,
+                                      uint32_t sent_now) {
+    if (!surface || !sent_now) return;
+    int krita = wayland_diag_is_krita(surface);
+    uint32_t first = krita ? 16U : 4U;
+    uint32_t every = krita ? 64U : 512U;
+    if (!wayland_diag_should_log(surface,
+            surface->diag_frame_callbacks_sent, first, every))
+        return;
+    printf("Wayland diag frame_cb title=\"%s\" app_id=\"%s\" role=%s "
+           "sent_now=%u sent_total=%u commit=%u\n",
+           surface->title, surface->app_id, wayland_diag_role(surface),
+           sent_now, surface->diag_frame_callbacks_sent,
+           surface->diag_commit_count);
+    fflush(stdout);
+}
+
+static void wayland_diag_log_damage(surface_state_t *surface,
+                                    int32_t x, int32_t y,
+                                    int32_t width, int32_t height) {
+    if (!surface) return;
+    surface->diag_damage_requests++;
+    int krita = wayland_diag_is_krita(surface);
+    uint32_t first = krita ? 8U : 2U;
+    uint32_t every = krita ? 64U : 512U;
+    if (!wayland_diag_should_log(surface, surface->diag_damage_requests,
+            first, every))
+        return;
+    printf("Wayland diag damage title=\"%s\" app_id=\"%s\" role=%s "
+           "req=%u commit=%u x=%d y=%d width=%d height=%d\n",
+           surface->title, surface->app_id, wayland_diag_role(surface),
+           surface->diag_damage_requests, surface->diag_commit_count,
+           x, y, width, height);
+    fflush(stdout);
+}
+#endif
 
 struct release_callback_state {
     surface_state_t *surface;
@@ -2874,7 +2959,13 @@ static void surface_damage(struct wl_client *client,
                            struct wl_resource *resource,
                            int32_t x, int32_t y,
                            int32_t width, int32_t height) {
+#if defined(WAYLAND_SURFACE_DIAG)
+    (void)client;
+    surface_state_t *surface = wl_resource_get_user_data(resource);
+    if (surface) wayland_diag_log_damage(surface, x, y, width, height);
+#else
     (void)client; (void)resource; (void)x; (void)y; (void)width; (void)height;
+#endif
 }
 
 static void surface_set_buffer_transform(struct wl_client *client,
@@ -2911,8 +3002,14 @@ static void surface_damage_buffer(struct wl_client *client,
                                   int32_t x, int32_t y,
                                   int32_t width, int32_t height) {
     /* This compositor snapshots and redraws the whole scene on every commit. */
+#if defined(WAYLAND_SURFACE_DIAG)
+    (void)client;
+    surface_state_t *surface = wl_resource_get_user_data(resource);
+    if (surface) wayland_diag_log_damage(surface, x, y, width, height);
+#else
     (void)client; (void)resource; (void)x; (void)y;
     (void)width; (void)height;
+#endif
 }
 
 static void frame_callback_resource_destroy(struct wl_resource *resource);
@@ -9079,13 +9176,150 @@ static void wayland_wine_gui_marker(surface_state_t *surface) {
     fflush(stdout);
 }
 
+#if defined(WAYLAND_SURFACE_DIAG)
+static void wayland_diag_sample_client(const surface_state_t *surface,
+                                       uint32_t *nonblack, uint32_t *sampled) {
+    *nonblack = 0;
+    *sampled = 0;
+    if (!surface || !surface->pixels || !surface->width || !surface->height)
+        return;
+    uint32_t step_x = surface->width / 16U;
+    uint32_t step_y = surface->height / 16U;
+    if (!step_x) step_x = 1;
+    if (!step_y) step_y = 1;
+    for (uint32_t y = step_y / 2U; y < surface->height; y += step_y) {
+        for (uint32_t x = step_x / 2U; x < surface->width; x += step_x) {
+            uint32_t pixel = surface_pixel_at(surface, x, y);
+            (*sampled)++;
+            if (pixel & 0x00ffffffU) (*nonblack)++;
+        }
+    }
+}
+
+static void wayland_diag_sample_scene(const compositor_state_t *state,
+                                      const surface_state_t *surface,
+                                      uint32_t *scene_nonblack,
+                                      uint32_t *present_nonblack,
+                                      uint32_t *sampled) {
+    *scene_nonblack = 0;
+    *present_nonblack = 0;
+    *sampled = 0;
+    if (!state || !surface || !state->scene_pixels ||
+        !state->present_pixels || !state->screen.width ||
+        !state->screen.height || !surface->xdg_toplevel_resource ||
+        surface->is_subsurface || surface->is_popup)
+        return;
+    int64_t left = surface->x > 0 ? surface->x : 0;
+    int64_t top = surface->y > 0 ? surface->y : 0;
+    int64_t right = (int64_t)surface->x + surface->width;
+    int64_t bottom = (int64_t)surface->y + surface->height;
+    if (right > (int64_t)state->screen.width) right = state->screen.width;
+    if (bottom > (int64_t)state->screen.height) bottom = state->screen.height;
+    if (left >= right || top >= bottom) return;
+    uint32_t step_x = (uint32_t)((right - left) / 16);
+    uint32_t step_y = (uint32_t)((bottom - top) / 16);
+    if (!step_x) step_x = 1;
+    if (!step_y) step_y = 1;
+    for (int64_t y = top + (int64_t)step_y / 2; y < bottom; y += step_y) {
+        for (int64_t x = left + (int64_t)step_x / 2; x < right; x += step_x) {
+            size_t index = (size_t)y * state->screen.width + (size_t)x;
+            uint32_t scene_pixel = state->scene_pixels[index];
+            uint32_t present_pixel = state->present_pixels[index];
+            (*sampled)++;
+            if (scene_pixel & 0x00ffffffU) (*scene_nonblack)++;
+            if (present_pixel & 0x00ffffffU) (*present_nonblack)++;
+        }
+    }
+}
+
+static void wayland_diag_sample_raw_dmabuf(const uint8_t *pixels,
+                                            int32_t width, int32_t height,
+                                            int32_t stride, int inverted,
+                                            uint32_t *nonblack,
+                                            uint32_t *sampled) {
+    *nonblack = 0;
+    *sampled = 0;
+    if (!pixels || width <= 0 || height <= 0 || stride < width * 4)
+        return;
+    uint32_t step_x = (uint32_t)width / 16U;
+    uint32_t step_y = (uint32_t)height / 16U;
+    if (!step_x) step_x = 1;
+    if (!step_y) step_y = 1;
+    for (int32_t y = (int32_t)(step_y / 2U); y < height; y += (int32_t)step_y) {
+        int32_t source_y = inverted ? height - 1 - y : y;
+        const uint32_t *row = (const uint32_t *)
+            (pixels + (uint64_t)(uint32_t)source_y * (uint32_t)stride);
+        for (int32_t x = (int32_t)(step_x / 2U); x < width; x += (int32_t)step_x) {
+            (*sampled)++;
+            if (row[x] & 0x00ffffffU) (*nonblack)++;
+        }
+    }
+}
+
+static void wayland_diag_log_commit(surface_state_t *surface) {
+    if (!surface || !wayland_diag_named(surface)) return;
+    int krita = wayland_diag_is_krita(surface);
+    uint32_t first = krita ? 24U : 4U;
+    uint32_t every = krita ? 32U : 256U;
+    if (!wayland_diag_should_log(surface, surface->diag_commit_count,
+            first, every))
+        return;
+    uint32_t client_nonblack = 0, client_sampled = 0;
+    uint32_t scene_nonblack = 0, present_nonblack = 0, scene_sampled = 0;
+    wayland_diag_sample_client(surface, &client_nonblack, &client_sampled);
+    wayland_diag_sample_scene(surface->compositor, surface,
+                              &scene_nonblack, &present_nonblack,
+                              &scene_sampled);
+    const char *kind = "none";
+    if (surface->diag_buffer_kind == 1U) kind = "shm";
+    else if (surface->diag_buffer_kind == 2U) kind = "dmabuf";
+    else if (surface->diag_buffer_kind == 3U) kind = "single";
+    const char *modifier = surface->diag_buffer_kind == 2U ? "0" : "n/a";
+    printf("Wayland diag commit title=\"%s\" app_id=\"%s\" role=%s "
+           "commit=%u kind=%s format=0x%08x modifier=%s "
+           "raw_format=0x%08x raw_modifier=0x%016llx raw_planes=%u "
+           "raw_stride=%d raw_offset=%u raw_flags=0x%x "
+           "raw_nonblack=%u/%u "
+           "width=%u height=%u x=%d y=%d "
+           "client_nonblack=%u/%u scene_nonblack=%u/%u "
+           "present_nonblack=%u/%u display_presented=%d "
+           "frame_cb_sent=%u frame_cb_pending=%u damage_req=%u\n",
+           surface->title, surface->app_id, wayland_diag_role(surface),
+           surface->diag_commit_count, kind, surface->format, modifier,
+           surface->diag_raw_format,
+           (unsigned long long)surface->diag_raw_modifier,
+           surface->diag_raw_planes, surface->diag_raw_stride,
+           surface->diag_raw_offset, surface->diag_raw_flags,
+           surface->diag_raw_nonblack, surface->diag_raw_sampled,
+           surface->width, surface->height, surface->x, surface->y,
+           client_nonblack, client_sampled, scene_nonblack, scene_sampled,
+           present_nonblack, scene_sampled,
+           surface->compositor ? surface->compositor->display_presented : 0,
+           surface->diag_frame_callbacks_sent,
+           surface->frame_callback_count, surface->diag_damage_requests);
+    fflush(stdout);
+}
+#endif
+
 static void surface_commit_apply(struct wl_client *client,
                                  surface_state_t *surface) {
     if (!surface) return;
+#if defined(WAYLAND_SURFACE_DIAG)
+    static int wayland_diag_announced;
+    if (!wayland_diag_announced) {
+        wayland_diag_announced = 1;
+        printf("Wayland surface diagnostics enabled\n");
+        fflush(stdout);
+    }
+    surface->diag_commit_count++;
+#endif
     compositor_state_t *state = surface->compositor;
     int imported_dmabuf = 0;
     int imported_shm = 0;
     int imported_buffer = 0;
+#if defined(WAYLAND_SURFACE_DIAG)
+    uint32_t diag_sent_now = 0;
+#endif
     surface->has_surface_commit = 1;
     int catalog_before = surface->desktop_window_id &&
         !surface->is_popup && !surface->is_subsurface && surface->pixels &&
@@ -9170,6 +9404,10 @@ static void surface_commit_apply(struct wl_client *client,
             surface_pixels_release(state, surface);
             surface->buffer_width = surface->buffer_height = 0;
             surface->width = surface->height = 0;
+#if defined(WAYLAND_SURFACE_DIAG)
+            surface->diag_buffer_kind = 0;
+            surface->diag_modifier = 0;
+#endif
             __atomic_add_fetch(&state->commits, 1, __ATOMIC_RELEASE);
         } else {
             struct wl_shm_buffer *buffer = wl_shm_buffer_get(buffer_resource);
@@ -9250,6 +9488,29 @@ static void surface_commit_apply(struct wl_client *client,
                         for (int32_t x = 0; x < width; ++x)
                             checksum = (checksum ^ destination[x]) * 1099511628211ULL;
                 }
+#if defined(WAYLAND_SURFACE_DIAG)
+                if (is_dma) {
+                    surface->diag_raw_format = dma.raw_format;
+                    surface->diag_raw_modifier = dma.raw_modifier;
+                    surface->diag_raw_planes = dma.raw_planes;
+                    surface->diag_raw_stride = dma.stride;
+                    surface->diag_raw_offset = dma.raw_offset;
+                    surface->diag_raw_flags = dma.raw_flags;
+                    wayland_diag_sample_raw_dmabuf(
+                        (const uint8_t *)dma.pixels, width, height, stride,
+                        dma.inverted, &surface->diag_raw_nonblack,
+                        &surface->diag_raw_sampled);
+                } else {
+                    surface->diag_raw_format = 0;
+                    surface->diag_raw_modifier = 0;
+                    surface->diag_raw_planes = 0;
+                    surface->diag_raw_stride = 0;
+                    surface->diag_raw_offset = 0;
+                    surface->diag_raw_flags = 0;
+                    surface->diag_raw_nonblack = 0;
+                    surface->diag_raw_sampled = 0;
+                }
+#endif
                 if (is_dma) {
                     if (os_linux_dmabuf_end(buffer_resource) != 0) {
                         free(snapshot);
@@ -9265,6 +9526,10 @@ static void surface_commit_apply(struct wl_client *client,
                 surface->height = (uint32_t)height;
                 state->retained_surface_pixels += new_pixel_count;
                 surface->format = format;
+#if defined(WAYLAND_SURFACE_DIAG)
+                surface->diag_buffer_kind = is_dma ? 2U : 1U;
+                surface->diag_modifier = 0;
+#endif
                 state->frame_checksum = checksum;
                 imported_dmabuf = is_dma;
                 imported_shm = !is_dma;
@@ -9308,6 +9573,10 @@ static void surface_commit_apply(struct wl_client *client,
                 surface->width = 1;
                 surface->height = 1;
                 surface->format = WL_SHM_FORMAT_ARGB8888;
+#if defined(WAYLAND_SURFACE_DIAG)
+                surface->diag_buffer_kind = 3U;
+                surface->diag_modifier = 0;
+#endif
                 ++state->retained_surface_pixels;
                 state->frame_checksum =
                     (1469598103934665603ULL ^ *snapshot) *
@@ -9462,6 +9731,9 @@ static void surface_commit_apply(struct wl_client *client,
                 state->dmabuf_present_probe = 1;
         }
     }
+#if defined(WAYLAND_SURFACE_DIAG)
+    wayland_diag_log_commit(surface);
+#endif
     if (surface->presentation_feedback_count) {
         if (state->scene_defer_count || state->split_presentation.holding)
             surface->presentation_commit_pending = 1;
@@ -9557,8 +9829,15 @@ frame_done:
             callback->surface = NULL;
             wl_callback_send_done(callback->resource, milliseconds);
             wl_resource_destroy(callback->resource);
+#if defined(WAYLAND_SURFACE_DIAG)
+            ++diag_sent_now;
+            ++surface->diag_frame_callbacks_sent;
+#endif
         }
     }
+#if defined(WAYLAND_SURFACE_DIAG)
+    wayland_diag_log_frame_cb(surface, diag_sent_now);
+#endif
     int subsurface_state_changed = apply_pending_subsurface_state(surface);
     for (uint32_t i = 0; i < surface->subsurface_count; ++i) {
         surface_state_t *child = surface->subsurfaces[i];

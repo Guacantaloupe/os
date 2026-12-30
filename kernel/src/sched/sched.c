@@ -1775,10 +1775,28 @@ static int sched_debug_path_contains(const char *path, const char *needle) {
  * or otherwise blocked Krita thread is invisible there. This dump reports
  * every live Krita thread (READY/RUNNING/BLOCKED), its user RIP and, when it
  * is inside a Linux syscall, the syscall number and how long it has been in
- * that syscall. The trace launcher invokes it through debug syscall 501. */
+ * that syscall. The trace launcher invokes it through debug syscall 501.
+ * State is snapshotted under the scheduler lock but printed after unlocking,
+ * so a slow serial console cannot stall the scheduler. */
+#define SCHED_DEBUG_THREAD_LIMIT 256U
+typedef struct {
+    uint64_t id;
+    uint64_t group;
+    uint64_t rip;
+    uint64_t clear_tid;
+    uint64_t sysage;
+    uint32_t state;
+    uint32_t on_cpu;
+    uint32_t syscall_number;
+    char name[16];
+} sched_debug_thread_record_t;
+static sched_debug_thread_record_t
+    sched_debug_thread_snapshot[SCHED_DEBUG_THREAD_LIMIT];
+
 void sched_debug_threads(void) {
     uint64_t now = apic_ticks();
     uint32_t count = 0;
+    uint32_t printed = 0;
     sched_lock();
     for (int i = 0; i < thread_count; ++i) {
         thread_t *t = threads[i];
@@ -1786,21 +1804,40 @@ void sched_debug_threads(void) {
         if (!sched_debug_path_contains(t->linux_process->exec_path,
                                        "/data/krita/"))
             continue;
-        uint64_t age = 0;
-        uint32_t syscall_number = 0xffffffffU;
-        if (t->debug_in_syscall) {
-            syscall_number = t->debug_syscall_number;
-            age = now - t->debug_syscall_tick;
-        }
         count++;
-        kprintf("KRITA-THREAD tid=%lu group=%lu name=%s state=%d on_cpu=%d "
-                "rip=%lx sys=%u sysage=%lu clear=%lx\n",
-                t->id, t->group_id ? t->group_id : t->id, t->name,
-                (int)t->state, t->on_cpu ? 1 : 0, t->user_rip,
-                syscall_number, age, t->linux_clear_tid_address);
+        if (count > SCHED_DEBUG_THREAD_LIMIT) continue;
+        sched_debug_thread_record_t *record =
+            &sched_debug_thread_snapshot[printed++];
+        record->id = t->id;
+        record->group = t->group_id ? t->group_id : t->id;
+        record->rip = t->user_rip;
+        record->clear_tid = t->linux_clear_tid_address;
+        record->state = (uint32_t)t->state;
+        record->on_cpu = t->on_cpu ? 1U : 0U;
+        record->syscall_number = t->debug_in_syscall
+            ? t->debug_syscall_number : 0xffffffffU;
+        record->sysage = t->debug_in_syscall
+            ? now - t->debug_syscall_tick : 0;
+        size_t name_length = 0;
+        while (name_length + 1 < sizeof(record->name) && t->name &&
+               t->name[name_length]) {
+            record->name[name_length] = t->name[name_length];
+            name_length++;
+        }
+        record->name[name_length] = 0;
     }
     sched_unlock();
-    kprintf("KRITA-THREAD-COUNT n=%lu ticks=%lu\n", (uint64_t)count, now);
+    for (uint32_t i = 0; i < printed; ++i) {
+        sched_debug_thread_record_t *record =
+            &sched_debug_thread_snapshot[i];
+        kprintf("KRITA-THREAD tid=%lu group=%lu name=%s state=%u on_cpu=%u "
+                "rip=%lx sys=%u sysage=%lu clear=%lx\n",
+                record->id, record->group, record->name, record->state,
+                record->on_cpu, record->rip, record->syscall_number,
+                record->sysage, record->clear_tid);
+    }
+    kprintf("KRITA-THREAD-COUNT n=%lu printed=%lu ticks=%lu\n",
+            (uint64_t)count, (uint64_t)printed, now);
 }
 
 thread_t *sched_linux_wake_signal_target_locked(uint64_t tgid,
