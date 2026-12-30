@@ -1,13 +1,13 @@
 # Windows Blender 5.2.6 data volume and OS launchers
 
-Status: **volume staged; GL launcher and Blender minimum-start launcher are
-host-validated; no QEMU/OS run yet** (2026-12-29). The pinned Windows Blender
-archive is staged inside a dedicated 8 GiB OS_DATA volume. The two static Linux
-launchers run the Wine GL probe and the official `blender.exe --version`; both
-succeeded on the WSL host with a host-Mesa bind, with the real `/data` paths and
-the bundled Wine runtime. This is host-only evidence. It is **not** an OS
-result, a GPU-backed Blender window, a Wine W3/W4 pass or a Blender acceptance
-claim.
+Status: **volume staged; the OS WGL/GL 4.3 probe passed on 2026-12-30; a real
+Windows Blender diagnostic launcher/ESP is built StageOnly and has not yet been
+run in the OS.** The pinned Windows Blender archive is staged inside a
+dedicated 8 GiB OS_DATA volume. The WGL probe and `blender.exe --version` both
+succeeded on the WSL host; the OS WGL probe now also passes at GL 4.3 core on
+virgl after the libzstd fix. The new Blender diagnostic launcher is prepared
+for the next OS run. This is **not** an OS Windows Blender run, a GPU-backed
+Blender window, a Wine W3/W4 pass or a Blender acceptance claim.
 
 ## Volume
 
@@ -339,6 +339,49 @@ The v2 diagnostic launcher now supports `WINEDLLOVERRIDES`; profiles
 `prewarmed-threadpool`, `prewarmed-no-menubuilder`,
 `prewarmed-no-menubuilder-trace`, `prewarmed-no-winedevice` and
 `prewarmed-no-wineboot` are staged.
+
+## Real Windows Blender diagnostic launch (StageOnly)
+
+Prepared 2026-12-30 without starting QEMU or mounting/altering the data disk.
+See [the preparation evidence](../evidence/wine-wayland-gui/20261230-windows-blender-exe-prep.md).
+
+- Inputs: `/data/blender-win/blender.exe` (113,106,392 bytes, official Windows
+  Blender 5.2.6; host `--version` reports `build platform: Windows`),
+  prefix `/data/users/w3/wineprefixes/wblender` (prewarmed).
+- Launcher: `tests/linux_wine_blender_diag.c`, built as
+  `build/x86-wine-blender-diag-launcher/wine-blender-launcher-diag.elf`
+  (SHA-256 `c45595a1c132da5320289bf646e5f4bd3c9b91224489f668a214270e1c0de045`).
+  `BLENDER_MODE=version|background|gui` (default version), plus
+  `XKB_CONFIG_ROOT`; same diagnostic env and syscall-500 sampling.
+- New ESP: `build/windows-blender-exe-diag-esp` (copy of the futexfix WGL ESP,
+  same fixed kernel/AHCI; only `linux-smoke.elf` replaced).
+- New runner: `scripts/run-windows-blender-exe-qemu.sh`, which stops on
+  `linux-wine-blender: WINE_BLENDER_MIN/BG/GUI PASS|FAILED` and writes
+  `build/windows-blender-exe-qemu-<UTC>/`; the original GL runner/ESP are
+  untouched as the rollback path.
+- Mode profiles in `config/` (not staged yet):
+  `prewarmed-no-winedevice-wgl-blender-version`,
+  `-background`, `-gui`.
+- XKB payload/installer (not applied): `build/windows-blender-xkb-stage/system/X11/xkb`
+  and `scripts/stage-windows-blender-xkb.sh` (`--apply`, `--rollback`, `--check`).
+  GUI probe payload: `build/windows-blender-tests-stage/blender_gui_probe.py`.
+
+The first run should use the existing `prewarmed-no-winedevice-wgl` profile and
+the new ESP; the launcher defaults to `--version`. Background/GUI require the
+new profiles plus the XKB/GUI-probe install first. The current active profile
+remains `prewarmed-no-menubuilder-trace`.
+
+```bash
+scripts/run-windows-blender-exe-qemu.sh \
+  --esp build/windows-blender-exe-diag-esp \
+  --image /root/windows-blender-data-gpt.img \
+  --timeout 3600 --display gtk --smp 8 --mem 4096
+```
+
+Expected `--version` markers: `Blender 5.2.6 LTS`, `build platform: Windows`,
+`linux-wine-blender: WINE_BLENDER_MIN PASS`; failure:
+`linux-wine-blender: WINE_BLENDER_MIN FAILED`. Background and GUI use
+`WINE_BLENDER_BG`/`WINE_BLENDER_GUI` markers.
 
 ## Files
 

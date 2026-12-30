@@ -24,9 +24,10 @@ the probe to run; it initially failed in Wine's WGL EGL init with a missing
 `EGL_KHR_client_get_all_proc_addresses` client extension. After the missing
 `libzstd.so.1` vendor dependency was supplied, the OS retest **passed** with
 `CONTEXT=core43`, `GL_RENDERER=virgl (D3D12 ...)`, `GL_VERSION=4.3 (Core
-Profile) Mesa 26.3.1`, `WINE_GL_PROBE PASS` and `GL43=1`. **A Windows Blender
-window/GPU run has not yet been performed.** The regular
-full-profile build is
+Profile) Mesa 26.3.1`, `WINE_GL_PROBE PASS` and `GL43=1`. A separate real-Windows-Blender diagnostic launcher/ESP and
+marker-aware runner are built StageOnly for `blender.exe --version`,
+background and GUI modes; **a Windows Blender window/GPU run has not yet been
+performed.** The regular full-profile build is
 `scripts/build-wine-wow64.sh --profile wayland-gui-gl`; the artifacts used for
 this result are the targeted overlay described below.
 

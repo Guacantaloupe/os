@@ -359,9 +359,15 @@ Reference:
   retest then **passed**: `CONTEXT=core43`,
   `GL_RENDERER=virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))`,
   `GL_VERSION=4.3 (Core Profile) Mesa 26.3.1`, `WINE_GL_PROBE PASS`, `GL43=1`.
-  The WGL/OpenGL blocker is cleared for the probe; the OS still needs a
-  Windows Blender window/probe, XKB data for keyboard input, and a clean
-  full-profile package. See
+  The WGL/OpenGL blocker is cleared for the probe. A separate real-Blender
+  diagnostic launcher/ESP (`build/windows-blender-exe-diag-esp`) and
+  marker-aware runner are staged for `blender.exe --version`, background and
+  GUI modes; the XKB/GUI-probe payloads are staged on the host but not applied.
+  No OS Windows Blender run has been performed yet. The OS still needs the
+  Windows Blender probe, XKB data for keyboard input, and a clean full-profile
+  package. See
+  [the Blender real-launch preparation](evidence/wine-wayland-gui/20261230-windows-blender-exe-prep.md),
+
   [wine-graphics.md](targets/wine-graphics.md),
   [windows-blender-volume.md](targets/windows-blender-volume.md),
   [windows-blender-wine-diagnostics.md](targets/windows-blender-wine-diagnostics.md)

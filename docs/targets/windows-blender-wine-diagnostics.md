@@ -28,6 +28,9 @@ ESP was needed. The post-fix retest then **passed**:
 See
 [the +wgl run](../evidence/wine-wayland-gui/20261230-windows-blender-wgl.md)
 and [the GL pass](../evidence/wine-wayland-gui/20261230-windows-blender-gl-pass.md).
+A separate real-Blender diagnostic launcher/ESP/runner and StageOnly mode
+profiles/XKB payload are prepared but not yet run; see
+[the Windows Blender real-launch preparation](../evidence/wine-wayland-gui/20261230-windows-blender-exe-prep.md).
 See
 [the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md),
 [windows-blender-volume.md](windows-blender-volume.md) and
@@ -65,6 +68,15 @@ See
     Limine BLAKE2b-512
     `78b9bb935f994b92abfad9346673b8c0ee150a6976be0204199720cc9e0487c9246ff4dcecca072bf74fc876c38d1dbe3dfca6582ca035e44aa8e7a518509585`);
     fixed AHCI LBA48 and v2 launcher preserved; pending QEMU retest.
+- Real-Windows-Blender diagnostic launcher (StageOnly, not yet run):
+  `tests/linux_wine_blender_diag.c`,
+  `scripts/build-linux-wine-blender-diag-launcher.ps1`,
+  `build/x86-wine-blender-diag-launcher/wine-blender-launcher-diag.elf`
+  (SHA-256 `c45595a1c132da5320289bf646e5f4bd3c9b91224489f668a214270e1c0de045`).
+  New ESP: `build/windows-blender-exe-diag-esp` (same fixed kernel/AHCI;
+  only `linux-smoke.elf` replaced). New runner:
+  `scripts/run-windows-blender-exe-qemu.sh`. See
+  [the real-launch preparation](../evidence/wine-wayland-gui/20261230-windows-blender-exe-prep.md).
 - Volume copies (now v2): `/data/tests/wine-gl-launcher-diag.elf`,
   `/data/tests/wine-gl-diag.conf` (active),
   `/data/tests/wine-gl-diag-*.conf` (profiles), and the empty
@@ -113,7 +125,10 @@ Staged profiles (`config/wine-gl-diag-*.conf`, copied into
 | `prewarmed-no-menubuilder` | prewarmed | `+loaddll,err+all`; disable `winemenubuilder.exe` |
 | `prewarmed-no-menubuilder-trace` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` |
 | `prewarmed-no-winedevice` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `winedevice.exe` |
-| `prewarmed-no-winedevice-wgl` | prewarmed | `+wgl,+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `winedevice.exe` |
+| `prewarmed-no-winedevice-wgl` | prewarmed | `+wgl,+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `winedevice.exe`; default Blender mode is version for the new launcher |
+| `prewarmed-no-winedevice-wgl-blender-version` | prewarmed | same; `BLENDER_MODE=version`, `XKB_CONFIG_ROOT=/data/system/X11/xkb` (host-only, not staged) |
+| `prewarmed-no-winedevice-wgl-blender-background` | prewarmed | same; `BLENDER_MODE=background` (host-only, not staged) |
+| `prewarmed-no-winedevice-wgl-blender-gui` | prewarmed | same; `BLENDER_MODE=gui` (host-only, not staged) |
 | `prewarmed-no-wineboot` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `wineboot.exe` |
 | `clean-loader` | clean | `+loaddll,err+all` |
 | `clean-module` | clean | `+module,+loaddll,err+all` |
