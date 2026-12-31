@@ -16,6 +16,37 @@ recover from faults, and provide a usable rendering/display path. A PCI probe,
 MMIO read, module package, or compiled Mesa archive is an intermediate step,
 not a working GPU driver.
 
+## Device/capability model and compatibility table (2026-12-31)
+
+A vendor-neutral query surface now exists in
+`kernel/include/abi/gpu_info.h` (ABI v1): device identity and bus,
+driver identity/version/firmware, per-kind memory, bounded connectors and
+modes, display state, and indexed capability records with a status
+(`supported`, `experimental`, `unsupported`, `unverified`) and a limitation
+reason. It is served by the VirtIO-GPU reference provider on the display
+endpoint; it grants no MMIO, DMA or display authority. The model in
+`kernel/user/gpu_capability_model.h` merges driver, userspace and platform
+layers by taking the weakest status, so a capability absent from every layer is
+`unverified/not_validated`, not supported. Device discovery separately reports
+recognized, bound, initialized, degraded and failed. The startup fallback
+policy selects the GPU provider only when the driver is initialized and ready;
+otherwise it keeps the firmware framebuffer (or a software framebuffer) so the
+desktop/recovery surface remains reachable.
+
+The VirtIO-GPU driver's own query answer reports its 2D path as supported, its
+virgl 3D path as experimental, and Vulkan, media codecs, VSync, multi-output,
+brightness/color, hardware cursor, rotation/scaling, power management and
+hybrid graphics as unsupported with reasons. It does not claim OpenGL/GLES/EGL
+(driver layer) or the software fallback (platform layer); those are separate
+layers. No native Intel/AMD/NVIDIA/ARM driver answers this ABI yet.
+`kernel/user/gpu_compat_table.h` registers PCI and device-tree families with
+separate recognition, basic-display, desktop-acceleration, 3D-API,
+application-compatibility, stability and physical-verification columns; only
+VirtIO-GPU has QEMU-verified display stages, and every non-VirtIO family stays
+probe-only, not implemented or unverified. See
+[gpu-foundation.md](gpu-foundation.md) for the model, the compatibility table,
+the process/lease policy and the remaining gaps.
+
 ## Current display path
 
 The desktop compositor renders its scene in CPU memory. The default path sends

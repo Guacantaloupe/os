@@ -6,6 +6,30 @@
 >
 > 本页是当前状态快照；支持声明以支持矩阵为准。历史条目如与后续条目冲突，以后续条目和矩阵为准。
 
+## 2026-12-31 更新
+
+- **GPU 通用设备/能力模型与回退第一版（host PASS，未跑 QEMU/真机）。**
+  新增 `kernel/include/abi/gpu_info.h` 查询 ABI 与 `kernel/user/gpu_capability_model.h`
+  三层（驱动/用户态/平台）能力合并：按最弱状态合并，缺失项为
+  `unverified/not_validated`，`supported` 必须无限制原因。设备发现区分
+  recognized/bound/initialized/degraded/failed；只有 initialized 且 provider ready
+  才选中 GPU，否则按 firmware framebuffer → software framebuffer → recovery-only
+  回退并给出原因。`kernel/user/gpu_lease_model.h` 以主机测试固定租约/所有权、
+  权限、配额、session close 与 reset 失效策略；`kernel/user/gpu_compat_table.h`
+  登记 VirtIO、AMD Navi 21/31、Intel i915/xe、NVIDIA nouveau/nova、Panfrost/Panthor、
+  Freedreno/MSM、VC4/V3D、Tegra 的分阶段状态；`kernel/user/gpu_status_page.h`
+  是 Settings 的纯行模型（显示当前驱动/API/加速状态/错误原因）。
+  VirtIO-GPU 参考驱动在显示端点实现查询：2D supported，virgl 3D experimental，
+  Vulkan/视频编解码/VSync/多输出/亮度色彩/光标/旋转缩放/电源/混合显卡
+  unsupported 并带原因；不声称 OpenGL/EGL（用户态层）或软件回退（平台层）。
+  reset/shutdown 成功路径清理 3D context/resource、推进 generation 和 reset epoch。
+  兼容表中仅 VirtIO-GPU 的显示/桌面阶段有 QEMU 证据；Intel/AMD/NVIDIA 为
+  probe-only，ARM 家族 not implemented，物理列均 unverified 或不适用，没有真机验证。
+  验证：`scripts/test-gpu-foundation-host.ps1` 5 个 host 测试 PASS；VirtIO-GPU 驱动
+  x86-64/AArch64 构建 PASS。未运行 QEMU，未验证物理 GPU，未改 Krita/Windows Blender/
+  VLC/输入法/桌面图标。详见 [gpu-foundation.md](gpu-foundation.md) 与
+  [证据](evidence/gpu-foundation/20261231-phase1.md)。
+
 ## 2026-12-30 更新
 
 - **Windows 11-style Start menu is the default shell menu (QMP PASS).**

@@ -38,6 +38,16 @@ compile alone does not count as a working device driver.
 
 ## Graphics, networking, audio, and input
 
+Status addendum (2026-12-31): a vendor-neutral GPU device/capability query ABI
+and capability-merge model were added, and the VirtIO-GPU reference provider
+now answers it with separate 2D/3D/Vulkan/media/reset/power claims and
+limitation reasons. Device discovery distinguishes recognized, bound,
+initialized, degraded and failed, and the fallback model keeps the firmware
+framebuffer/software path when a GPU is not initialized. This adds no native
+Intel/AMD/NVIDIA/ARM driver support and no physical-hardware evidence; the
+compatibility table records those families as probe-only, not implemented or
+unverified. See [gpu-foundation.md](gpu-foundation.md).
+
 AMD Navi 31's opt-in lease now includes syscall 88 for a fixed, validated
 10 KiB IP Discovery TMR read at `VRAM - 64 KiB`. The kernel requires a sealed
 device-read-only DMA lease, MSE on, BME off, and no writable BAR alias. BAR5

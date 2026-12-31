@@ -17,6 +17,7 @@
 #include "../include/abi/syscall.h"
 #include "../include/abi/gpu_output.h"
 #include "../include/abi/gpu_3d.h"
+#include "../include/abi/gpu_info.h"
 #include "driver_dma_pool.h"
 #include "driver_mmio.h"
 #include "driver_pci.h"
@@ -528,6 +529,17 @@ typedef struct {
     u32 current_mode_index;
     u32 mode_count;
     u32 first_present_logged;
+    /* Device identity captured at bind time for the GPU_INFO query surface. */
+    u32 pci_vendor_id;
+    u32 pci_device_id;
+    u32 pci_subsystem_vendor_id;
+    u32 pci_subsystem_device_id;
+    u32 pci_revision;
+    u32 pci_bus;
+    u32 pci_device;
+    u32 pci_function;
+    u32 edid_bytes;
+    u32 reset_epoch;
     gpu_mode_t modes[GPU_MAX_MODES];
 } gpu_state_t;
 
@@ -1271,6 +1283,7 @@ static int gpu_edid_parse_modes(const u8 *edid, u32 edid_bytes) {
 
 static int virtio_read_edid_modes(void) {
     gpu.mode_count = 0U;
+    gpu.edid_bytes = 0U;
     if (gpu.edid_enabled) {
         gpu_get_edid_t request = {
             .header.type = GPU_CMD_GET_EDID,
@@ -1288,6 +1301,8 @@ static int virtio_read_edid_modes(void) {
                 (u32)sizeof(gpu_ctrl_header_t) - 2U * sizeof(u32)) {
             if (gpu_edid_parse_modes(response.edid, response.size) != 0)
                 gpu.mode_count = 0U;
+            else
+                gpu.edid_bytes = response.size;
         } else if (gpu.queue_faulted) {
             return -1;
         }
@@ -4395,6 +4410,16 @@ static int virtio_gpu_start(void) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: PCI identity rejected", 0U);
         return -1;
     }
+    gpu.pci_vendor_id = info.vendor_id;
+    gpu.pci_device_id = info.device_id;
+    gpu.pci_subsystem_vendor_id = info.subsystem_vendor_id;
+    gpu.pci_subsystem_device_id = info.subsystem_device_id;
+    gpu.pci_revision = info.revision;
+    gpu.pci_bus = info.bus;
+    gpu.pci_device = info.device;
+    gpu.pci_function = info.function;
+    gpu.reset_epoch++;
+    if (!gpu.reset_epoch) gpu.reset_epoch = 1U;
 
     /* Disable legacy INTx; all queue completions are polled in Ring 3. */
     if (driver_pci_command_update(GPU_DEVICE_CAP, 1U << 10U, 0U) != 0) {
@@ -4478,6 +4503,33 @@ static int virtio_gpu_start(void) {
     return 0;
 }
 
+/* Device reset makes every client reference from the old device epoch stale.
+ * Clear the per-owner context/resource tables and advance generations so a
+ * restarted or reset device cannot alias an old handle. Host resources that
+ * were retired rather than unref'd stay in the table until the next full
+ * provider lifetime; the client-visible references are gone. */
+static void gpu_3d_invalidate_all(void) {
+    for (u32 i = 0; i < GPU_3D_CLIENT_CONTEXT_MAX; ++i) {
+        gpu_3d_client_context_t *entry = &gpu_3d_contexts[i];
+        if (!entry->used) continue;
+        entry->used = 0U;
+        entry->owner_group = 0U;
+        entry->last_fence = 0U;
+        entry->generation++;
+        if (!entry->generation) entry->generation = 1U;
+    }
+    for (u32 i = 0; i < GPU_3D_CLIENT_RESOURCE_MAX; ++i) {
+        gpu_3d_client_resource_t *entry = &gpu_3d_resources[i];
+        if (!entry->used) continue;
+        entry->used = 0U;
+        entry->owner_group = 0U;
+        entry->retired = 1U;
+        entry->generation++;
+        if (!entry->generation) entry->generation = 1U;
+    }
+    gpu_3d_next_fence = 1U;
+}
+
 static int gpu_shutdown(void) {
     int reset_confirmed = gpu.common == 0;
     if (gpu.common) {
@@ -4514,7 +4566,417 @@ static int gpu_shutdown(void) {
     gpu.device_config = 0;
     gpu.notify_length = 0;
     gpu.notify_multiplier = 0;
+    gpu_3d_invalidate_all();
+    gpu.reset_epoch++;
+    if (!gpu.reset_epoch) gpu.reset_epoch = 1U;
     return 0;
+}
+
+/* ---- GPU information/capability query surface (gpu_info.h) --------------
+ *
+ * These queries are answerable on the display endpoint without a capability.
+ * They report only what this driver can prove. The capability list covers
+ * driver-owned paths; OpenGL/GLES/EGL and the software fallback are
+ * userspace/platform layers and are not claimed here. A missing entry is
+ * "no opinion", not "supported".
+ */
+static const u8 gpu_info_capability_ids[] = {
+    OS_GPU_CAP_DISPLAY,
+    OS_GPU_CAP_RENDER_2D_ACCEL,
+    OS_GPU_CAP_RENDER_3D,
+    OS_GPU_CAP_VULKAN,
+    OS_GPU_CAP_DMABUF,
+    OS_GPU_CAP_VSYNC,
+    OS_GPU_CAP_PAGE_FLIP,
+    OS_GPU_CAP_MULTI_OUTPUT,
+    OS_GPU_CAP_HOTPLUG,
+    OS_GPU_CAP_EDID,
+    OS_GPU_CAP_ROTATION,
+    OS_GPU_CAP_SCALING,
+    OS_GPU_CAP_BRIGHTNESS,
+    OS_GPU_CAP_COLOR_MANAGEMENT,
+    OS_GPU_CAP_HARDWARE_CURSOR,
+    OS_GPU_CAP_RESET,
+    OS_GPU_CAP_POWER_MANAGEMENT,
+    OS_GPU_CAP_HYBRID_GRAPHICS,
+    OS_GPU_CAP_PROCESS_ISOLATION,
+    OS_GPU_CAP_SHARED_MEMORY,
+    OS_GPU_CAP_DMA_IOMMU,
+    OS_GPU_CAP_VIDEO_DECODE,
+    OS_GPU_CAP_VIDEO_ENCODE,
+    OS_GPU_CAP_FENCE_TIMEOUT,
+    OS_GPU_CAP_KMS_MODESET,
+};
+#define GPU_INFO_CAPABILITY_COUNT \
+    ((u32)(sizeof(gpu_info_capability_ids) / sizeof(gpu_info_capability_ids[0])))
+
+static void gpu_info_capability_at(u32 ordinal, int gpu_ready, u8 *capability_id,
+                                   u8 *status, u8 *reason, u32 *detail) {
+    u8 id = gpu_info_capability_ids[ordinal];
+    u8 state = OS_GPU_CAP_STATUS_UNSUPPORTED;
+    u8 why = OS_GPU_REASON_NOT_IMPLEMENTED;
+    u32 info = 0U;
+    switch (id) {
+    case OS_GPU_CAP_DISPLAY:
+        if (gpu_ready) {
+            state = OS_GPU_CAP_STATUS_SUPPORTED;
+            why = OS_GPU_REASON_NONE;
+            info = gpu.connected ? 1U : 0U;
+        } else {
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        }
+        break;
+    case OS_GPU_CAP_RENDER_2D_ACCEL:
+        if (gpu_ready) {
+            state = OS_GPU_CAP_STATUS_SUPPORTED;
+            why = OS_GPU_REASON_NONE;
+        } else {
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        }
+        break;
+    case OS_GPU_CAP_RENDER_3D:
+        if (!gpu_ready)
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        else if (gpu.virgl_enabled && gpu.context_created) {
+            state = OS_GPU_CAP_STATUS_EXPERIMENTAL;
+            why = OS_GPU_REASON_PARTIAL_IMPLEMENTATION;
+            info = (gpu.capset_id << 16) | gpu.capset_version;
+        } else
+            why = OS_GPU_REASON_NOT_IMPLEMENTED;
+        break;
+    case OS_GPU_CAP_VULKAN:
+        why = gpu_ready ? OS_GPU_REASON_NOT_IMPLEMENTED
+                        : OS_GPU_REASON_DRIVER_FAILED;
+        break;
+    case OS_GPU_CAP_DMABUF:
+        if (!gpu_ready)
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        else {
+            state = OS_GPU_CAP_STATUS_EXPERIMENTAL;
+            why = OS_GPU_REASON_PARTIAL_IMPLEMENTATION;
+        }
+        break;
+    case OS_GPU_CAP_VSYNC:
+        why = gpu_ready ? OS_GPU_REASON_NOT_IMPLEMENTED
+                        : OS_GPU_REASON_DRIVER_FAILED;
+        break;
+    case OS_GPU_CAP_PAGE_FLIP:
+        if (!gpu_ready)
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        else {
+            state = OS_GPU_CAP_STATUS_EXPERIMENTAL;
+            why = OS_GPU_REASON_PARTIAL_IMPLEMENTATION;
+        }
+        break;
+    case OS_GPU_CAP_MULTI_OUTPUT:
+        why = gpu_ready ? OS_GPU_REASON_NOT_IMPLEMENTED
+                        : OS_GPU_REASON_DRIVER_FAILED;
+        break;
+    case OS_GPU_CAP_HOTPLUG:
+        if (!gpu_ready)
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        else {
+            state = OS_GPU_CAP_STATUS_EXPERIMENTAL;
+            why = OS_GPU_REASON_SIMULATION_ONLY;
+        }
+        break;
+    case OS_GPU_CAP_EDID:
+        if (!gpu_ready)
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        else if (!gpu.edid_enabled)
+            why = OS_GPU_REASON_NOT_EXPOSED;
+        else if (gpu.edid_bytes) {
+            state = OS_GPU_CAP_STATUS_SUPPORTED;
+            why = OS_GPU_REASON_NONE;
+            info = gpu.edid_bytes;
+        } else
+            why = OS_GPU_REASON_NOT_VALIDATED;
+        break;
+    case OS_GPU_CAP_ROTATION:
+    case OS_GPU_CAP_SCALING:
+        why = gpu_ready ? OS_GPU_REASON_NOT_IMPLEMENTED
+                        : OS_GPU_REASON_DRIVER_FAILED;
+        break;
+    case OS_GPU_CAP_BRIGHTNESS:
+    case OS_GPU_CAP_COLOR_MANAGEMENT:
+    case OS_GPU_CAP_HARDWARE_CURSOR:
+    case OS_GPU_CAP_VIDEO_DECODE:
+    case OS_GPU_CAP_VIDEO_ENCODE:
+        why = gpu_ready ? OS_GPU_REASON_NOT_IMPLEMENTED
+                        : OS_GPU_REASON_DRIVER_FAILED;
+        break;
+    case OS_GPU_CAP_RESET:
+        if (gpu_ready) {
+            state = OS_GPU_CAP_STATUS_EXPERIMENTAL;
+            why = OS_GPU_REASON_PARTIAL_IMPLEMENTATION;
+        } else {
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        }
+        break;
+    case OS_GPU_CAP_POWER_MANAGEMENT:
+        why = gpu_ready ? OS_GPU_REASON_NOT_IMPLEMENTED
+                        : OS_GPU_REASON_DRIVER_FAILED;
+        break;
+    case OS_GPU_CAP_HYBRID_GRAPHICS:
+        why = OS_GPU_REASON_DEVICE_UNSUPPORTED;
+        break;
+    case OS_GPU_CAP_PROCESS_ISOLATION:
+        if (!gpu_ready)
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        else {
+            state = OS_GPU_CAP_STATUS_EXPERIMENTAL;
+            why = OS_GPU_REASON_PARTIAL_IMPLEMENTATION;
+        }
+        break;
+    case OS_GPU_CAP_SHARED_MEMORY:
+#if defined(__aarch64__)
+        why = OS_GPU_REASON_NOT_EXPOSED;
+#else
+        if (gpu_ready) {
+            state = OS_GPU_CAP_STATUS_SUPPORTED;
+            why = OS_GPU_REASON_NONE;
+        } else {
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        }
+#endif
+        break;
+    case OS_GPU_CAP_DMA_IOMMU:
+        if (gpu_ready) {
+            state = OS_GPU_CAP_STATUS_SUPPORTED;
+            why = OS_GPU_REASON_NONE;
+        } else {
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        }
+        break;
+    case OS_GPU_CAP_FENCE_TIMEOUT:
+        if (gpu_ready) {
+            state = OS_GPU_CAP_STATUS_SUPPORTED;
+            why = OS_GPU_REASON_NONE;
+        } else {
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        }
+        break;
+    case OS_GPU_CAP_KMS_MODESET:
+        if (gpu_ready) {
+            state = OS_GPU_CAP_STATUS_EXPERIMENTAL;
+            why = OS_GPU_REASON_PARTIAL_IMPLEMENTATION;
+        } else {
+            why = OS_GPU_REASON_DRIVER_FAILED;
+        }
+        break;
+    default:
+        break;
+    }
+    *capability_id = id;
+    *status = state;
+    *reason = why;
+    *detail = info;
+}
+
+static u8 gpu_info_device_state(int gpu_ready) {
+    if (!gpu_ready) return OS_GPU_DEVICE_STATE_FAILED;
+    /* A ready driver with no connected scanout is active with a documented
+     * loss of function; start-up fallback treats it as DEGRADED, not as a
+     * clean GPU display. */
+    return gpu.connected ? OS_GPU_DEVICE_STATE_INITIALIZED
+                         : OS_GPU_DEVICE_STATE_DEGRADED;
+}
+
+static u32 gpu_info_provider_flags(int gpu_ready) {
+    u32 flags = OS_GPU_INFO_PROVIDER_FLAG_RESET;
+    if (gpu_ready) {
+        flags |= OS_GPU_INFO_PROVIDER_FLAG_DISPLAY |
+                 OS_GPU_INFO_PROVIDER_FLAG_MODESET |
+                 OS_GPU_INFO_PROVIDER_FLAG_HOTPLUG;
+        if (gpu.edid_enabled) flags |= OS_GPU_INFO_PROVIDER_FLAG_EDID;
+        if (gpu.virgl_enabled)
+            flags |= OS_GPU_INFO_PROVIDER_FLAG_3D_ENDPOINT;
+#if !defined(__aarch64__)
+        flags |= OS_GPU_INFO_PROVIDER_FLAG_SHARED_DMA;
+#endif
+    }
+    return flags;
+}
+
+static u64 gpu_info_reply_label(u64 request_label) {
+    switch (request_label) {
+    case OS_GPU_INFO_INFO_REQUEST_LABEL: return OS_GPU_INFO_INFO_REPLY_LABEL;
+    case OS_GPU_INFO_DEVICE_REQUEST_LABEL: return OS_GPU_INFO_DEVICE_REPLY_LABEL;
+    case OS_GPU_INFO_DRIVER_REQUEST_LABEL: return OS_GPU_INFO_DRIVER_REPLY_LABEL;
+    case OS_GPU_INFO_MEMORY_REQUEST_LABEL: return OS_GPU_INFO_MEMORY_REPLY_LABEL;
+    case OS_GPU_INFO_CAPABILITY_AT_REQUEST_LABEL:
+        return OS_GPU_INFO_CAPABILITY_AT_REPLY_LABEL;
+    case OS_GPU_INFO_CONNECTOR_AT_REQUEST_LABEL:
+        return OS_GPU_INFO_CONNECTOR_AT_REPLY_LABEL;
+    case OS_GPU_INFO_DISPLAY_STATE_REQUEST_LABEL:
+        return OS_GPU_INFO_DISPLAY_STATE_REPLY_LABEL;
+    case OS_GPU_INFO_LOCATION_REQUEST_LABEL:
+        return OS_GPU_INFO_LOCATION_REPLY_LABEL;
+    default: return 0ULL;
+    }
+}
+
+static u32 gpu_info_location(char *out, u32 capacity) {
+    static const char hex[] = "0123456789abcdef";
+    u32 length = 0U;
+    const char *prefix = "pci:";
+    for (u32 i = 0; prefix[i] && length + 1U < capacity; ++i)
+        out[length++] = prefix[i];
+    for (u32 i = 0; i < 4U && length + 1U < capacity; ++i)
+        out[length++] = '0';
+    if (length + 1U < capacity) out[length++] = ':';
+    out[length++] = hex[(gpu.pci_bus >> 4) & 0xFU];
+    out[length++] = hex[gpu.pci_bus & 0xFU];
+    if (length + 1U < capacity) out[length++] = ':';
+    out[length++] = hex[(gpu.pci_device >> 4) & 0xFU];
+    out[length++] = hex[gpu.pci_device & 0xFU];
+    if (length + 1U < capacity) out[length++] = '.';
+    out[length++] = hex[gpu.pci_function & 0xFU];
+    if (length < capacity) out[length++] = '\0';
+    return length;
+}
+
+static int gpu_info_request(ipc_msg_t *request, int gpu_ready) {
+    if (!request) return OS_GPU_INFO_STATUS_INVALID;
+    u64 request_label = request->label;
+    u64 reply_label = gpu_info_reply_label(request_label);
+    if (!reply_label) return OS_GPU_INFO_STATUS_INVALID;
+    int status = OS_GPU_INFO_STATUS_INVALID;
+    u64 arg1 = request->data[1];
+    u64 arg2 = request->data[2];
+    request->data[1] = 0U;
+    request->data[2] = 0U;
+    if (request->cap_handle == -1 && request->cap_flags == 0U &&
+        request->cap_rights == 0U && request->reserved == 0U &&
+        request->data[0] == os_gpu_info_request_data()) {
+        switch (request_label) {
+        case OS_GPU_INFO_INFO_REQUEST_LABEL:
+            if (!arg1 && !arg2) {
+                request->data[1] = os_gpu_info_pack_counts(
+                    GPU_INFO_CAPABILITY_COUNT, gpu_ready ? 1U : 0U);
+                request->data[2] = os_gpu_info_pack_provider(
+                    gpu_info_provider_flags(gpu_ready),
+                    gpu.reset_epoch ? gpu.reset_epoch : 1U);
+                status = OS_GPU_INFO_STATUS_OK;
+            }
+            break;
+        case OS_GPU_INFO_DEVICE_REQUEST_LABEL:
+            if (!arg1 && !arg2) {
+                request->data[1] = os_gpu_info_pack_identity(
+                    (u16)gpu.pci_vendor_id, (u16)gpu.pci_device_id,
+                    (u16)gpu.pci_subsystem_vendor_id,
+                    (u16)gpu.pci_subsystem_device_id);
+                request->data[2] = os_gpu_info_pack_bus(
+                    (u8)gpu.pci_revision, OS_GPU_BUS_PCI,
+                    gpu_info_device_state(gpu_ready), (u8)gpu.pci_function,
+                    0U, (u8)gpu.pci_bus, (u8)gpu.pci_device);
+                status = OS_GPU_INFO_STATUS_OK;
+            }
+            break;
+        case OS_GPU_INFO_DRIVER_REQUEST_LABEL:
+            if (!arg1 && !arg2) {
+                request->data[1] = os_gpu_info_pack_driver(
+                    OS_GPU_DRIVER_VIRTIO_GPU, 0x00010000U,
+                    gpu_info_device_state(gpu_ready),
+                    OS_GPU_INFO_DRIVER_FLAG_NATIVE);
+                request->data[2] = os_gpu_info_pack_firmware(0U, 0U);
+                status = OS_GPU_INFO_STATUS_OK;
+            }
+            break;
+        case OS_GPU_INFO_MEMORY_REQUEST_LABEL:
+            if (arg1 >= OS_GPU_MEMORY_VRAM &&
+                arg1 <= OS_GPU_MEMORY_SHARED) {
+                /* The host VRAM size is not exposed by this 2D device and the
+                 * driver does not own system memory. Zero total means
+                 * "not exposed", not zero bytes installed. */
+                request->data[1] = 0U;
+                request->data[2] = 0U;
+                status = OS_GPU_INFO_STATUS_OK;
+            }
+            break;
+        case OS_GPU_INFO_CAPABILITY_AT_REQUEST_LABEL:
+            if (arg1 < GPU_INFO_CAPABILITY_COUNT) {
+                u8 capability_id = 0U, cap_status = 0U, reason = 0U;
+                u32 detail = 0U;
+                gpu_info_capability_at((u32)arg1, gpu_ready,
+                                       &capability_id, &cap_status, &reason,
+                                       &detail);
+                request->data[1] = os_gpu_info_capability_head(
+                    capability_id, cap_status, reason,
+                    OS_GPU_INFO_CAP_FLAG_RUNTIME);
+                request->data[2] = detail;
+                status = OS_GPU_INFO_STATUS_OK;
+            } else {
+                status = OS_GPU_INFO_STATUS_NOT_FOUND;
+            }
+            break;
+        case OS_GPU_INFO_CONNECTOR_AT_REQUEST_LABEL: {
+            u32 connector_count = gpu_ready ? 1U : 0U;
+            if (arg1 < connector_count) {
+                u8 flags = OS_GPU_CONNECTOR_FLAG_HOTPLUGGABLE;
+                if (gpu.connected)
+                    flags |= OS_GPU_CONNECTOR_FLAG_CONNECTED |
+                             OS_GPU_CONNECTOR_FLAG_PRIMARY;
+                if (gpu.edid_bytes)
+                    flags |= OS_GPU_CONNECTOR_FLAG_EDID_VALID;
+                request->data[1] = os_gpu_info_pack_connector(
+                    0U, OS_GPU_CONNECTOR_TYPE_VIRTUAL, flags);
+                request->data[2] = os_gpu_info_pack_connector_modes(
+                    (u32)(gpu.mode_count & 0xFFFFU),
+                    (u32)(gpu.edid_bytes & 0xFFFFU), gpu.current_mode_index);
+                status = OS_GPU_INFO_STATUS_OK;
+            } else {
+                status = OS_GPU_INFO_STATUS_NOT_FOUND;
+            }
+            break;
+        }
+        case OS_GPU_INFO_DISPLAY_STATE_REQUEST_LABEL:
+            if (!arg1 && !arg2) {
+                request->data[1] = os_gpu_info_pack_dimensions(
+                    gpu_ready && gpu.connected ? gpu.width : 0U,
+                    gpu_ready && gpu.connected ? gpu.height : 0U);
+                request->data[2] = os_gpu_info_pack_display_state(
+                    gpu_ready && gpu.connected
+                        ? OS_GPU_DISPLAY_PATH_GPU_PROVIDER
+                        : OS_GPU_DISPLAY_PATH_NONE,
+                    0U, OS_GPU_DISPLAY_REASON_NONE,
+                    gpu_info_provider_flags(gpu_ready));
+                status = OS_GPU_INFO_STATUS_OK;
+            }
+            break;
+        case OS_GPU_INFO_LOCATION_REQUEST_LABEL:
+            if (!arg2) {
+                char location[OS_GPU_INFO_MAX_LOCATION_BYTES];
+                u32 bytes = gpu_info_location(location, sizeof(location));
+                u32 chunk = (u32)arg1;
+                if (chunk < OS_GPU_INFO_MAX_LOCATION_BYTES / 8U) {
+                    u32 offset = chunk * 8U;
+                    if (offset >= bytes) {
+                        status = OS_GPU_INFO_STATUS_NOT_FOUND;
+                    } else {
+                        u32 remaining = bytes - offset;
+                        u32 written = remaining > 8U ? 8U : remaining;
+                        u64 data = 0U;
+                        for (u32 i = 0; i < 8U; ++i)
+                            data |= (u64)(i < written
+                                              ? (u8)location[offset + i]
+                                              : 0U)
+                                    << (8U * i);
+                        request->data[1] =
+                            os_gpu_info_pack_location(bytes, written);
+                        request->data[2] = data;
+                        status = OS_GPU_INFO_STATUS_OK;
+                    }
+                }
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    request->data[0] = os_gpu_info_pack_status(status);
+    request->label = reply_label;
+    return status;
 }
 
 void _start(void) {
@@ -4574,6 +5036,10 @@ void _start(void) {
             OS_GPU_OUTPUT_V2_SET_MODE_REQUEST_LABEL;
         int v2_present_opcode = !render_endpoint && request_label ==
             OS_GPU_OUTPUT_V2_PRESENT_REQUEST_LABEL;
+        /* Read-only capability queries are safe on either endpoint the
+         * provider grants; they never carry a capability or grant authority. */
+        int gpu_info_opcode =
+            gpu_info_reply_label(request_label) != 0ULL;
         int gpu3d_info_opcode = render_endpoint && request_label ==
             OS_GPU_3D_INFO_REQUEST_LABEL;
         int gpu3d_capset_info_opcode = render_endpoint && request_label ==
@@ -4627,6 +5093,8 @@ void _start(void) {
         } else if (v2_present_opcode) {
             status = gpu_ready ? gpu_v2_present_request(&request)
                                : OS_GPU_OUTPUT_V2_STATUS_ERROR;
+        } else if (gpu_info_opcode) {
+            status = gpu_info_request(&request, gpu_ready);
         } else if (gpu3d_info_opcode) {
             status = gpu_3d_info_request(&request, gpu_ready);
         } else if (gpu3d_capset_info_opcode) {
@@ -4713,11 +5181,13 @@ void _start(void) {
         } else if (gpu3d_transfer_from_host_opcode) {
             request.label = OS_GPU_3D_TRANSFER_FROM_HOST_REPLY_LABEL;
         }
-        request.data[0] = gpu3d_opcode
-            ? os_gpu_3d_pack_status(status)
-            : (v2_control_opcode || v2_present_opcode
-                ? os_gpu_output_v2_pack_status(status)
-                : os_gpu_output_pack_status(status));
+        request.data[0] = gpu_info_opcode
+            ? os_gpu_info_pack_status(status)
+            : (gpu3d_opcode
+                ? os_gpu_3d_pack_status(status)
+                : (v2_control_opcode || v2_present_opcode
+                    ? os_gpu_output_v2_pack_status(status)
+                    : os_gpu_output_pack_status(status)));
         if (query_opcode) {
             request.data[1] = status == 0
                 ? os_gpu_output_pack_dimensions(gpu.width, gpu.height) : 0U;
@@ -4743,6 +5213,9 @@ void _start(void) {
         } else if (v2_control_opcode) {
             request.data[1] = 0U;
             request.data[2] = 0U;
+        } else if (gpu_info_opcode) {
+            /* gpu_info_request() populated data[1..2] or zeroed them on a
+             * validation failure. */
         } else if (gpu3d_opcode) {
             if (status != OS_GPU_3D_STATUS_OK) {
                 request.data[1] = 0U;
