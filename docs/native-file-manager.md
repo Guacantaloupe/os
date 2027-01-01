@@ -163,6 +163,33 @@ absolute path under `/data` or `/ext` and press Enter to navigate. Escape
 cancels editing. The field supports cursor movement, Home, End, Delete,
 Backspace and Ctrl+A. Paths with traversal or empty components are rejected.
 
+## Drag-and-drop, desktop icons and file operations
+
+File Manager items can be dragged with the pointer. Releasing over a folder card/row, an enabled sidebar place, or the current folder's list background/location field starts a real move; holding Ctrl selects copy instead. Dragging a selected batch carries the whole selection. The view draws a target highlight for the folder card and sidebar row under the pointer while a drag is over the window.
+
+The source is a standard Wayland data-device drag offering `text/uri-list` (and `x-special/gnome-copied-files`), so the compositor and other clients see real paths. The compositor accepts the same drag when the pointer is over the desktop background: it reads the URI list, moves the entries into `/data/home/Desktop`, and refreshes the desktop icon list. Dropping onto a desktop *folder* icon targets that folder. Desktop file icons can be dragged onto a File Manager window; the compositor supplies their `text/uri-list` as an internal drag source, so the File Manager resolves the folder target, receives the data through the normal data-device path, and moves the file. No placeholder files are created on either side.
+
+The drop policy is deliberately conservative:
+
+- a drop on the source's own directory is a no-op (`SAME FOLDER - NO ACTION`);
+- an existing destination name is reported as `NAME ALREADY EXISTS` and is never overwritten;
+- moving a folder into itself or its descendant is rejected;
+- sources/destinations outside the two writable home directories and the Trash are rejected;
+- a move uses the no-replace `renameat2` fast path and falls back to the existing verified cross-volume copy+delete helper, which fsyncs published files;
+- deleting still moves to Trash with confirmation, and renaming still uses `RENAME_NOREPLACE`.
+
+Copy/paste, rename (F2/menu), delete (Delete/menu with confirmation), New folder, New file, Compress, Properties, refresh, search, sort, hidden-file toggle and multi-selection continue to use the existing shared implementations, now also reachable while the modern view is active. Opening a file still uses the existing preview/default-handler chain.
+
+The modern File Manager context menu is now context-sensitive and complete: a file/folder item keeps the legacy New folder-through-Compress rows and appends Open, Open with default app, Refresh, Sort, View and Properties; an empty area offers only New folder, New file, Refresh, Sort, View and Paste; a sidebar place offers Open, Refresh, Paste and New folder. Disabled entries are dimmed and cannot be dispatched. The shared host-testable menu model is `kernel/user/desktop_context_menu.h`; the desktop and Dock use the same model. Host coverage: `scripts/test-desktop-context-menu-host.ps1`, registered in the `host-desktop` gate alongside the modern UI and drag-policy tests.
+
+Desktop icons now store a free top-left position rather than only a grid slot. Dragging uses smooth pointer-follow, an 8-pixel snap (the helpers also support 16-pixel and disabled snap), clamping to the work area above the dock, and nearest-free placement when a drop would overlap another icon. Selecting an icon, double-click/Enter opening, the context menu, removal, and app/file icon reconciliation are unchanged. A drop on the legacy grid cell of an empty slot still maps to that slot and keeps the old `Desktop shortcut moved A to B` marker. **Arrange desktop icons** in the desktop context menu restores the deterministic default grid.
+
+Positions are stored with the icon identity in the existing two-slot checksummed layout records (`.desktop-icons-v1a/v1b` and `.desktop-files-v1a/v1b` under `/data/system`, falling back to `/ext/system` when `/data/system` is unavailable; with neither directory the layout is session-only). The record version is now 2; version 1 records migrate with their names/entries intact and positions resolved to grid defaults. Saved positions are clamped and overlap-resolved when the output size changes, and the desktop logs each restored position (`Desktop icon position slot=... x=... y=...`) for verification. Icon identity remains the catalog entry id for applications and the directory entry name for desktop files.
+
+Host coverage: `scripts/test-desktop-icon-positions-host.ps1` (clamp, 8/16px snap, overlap, nearest-free, resolution, legacy default matching), `scripts/test-desktop-icon-layout-host.ps1` and `scripts/test-desktop-file-drag-host.ps1` (version 1 migration, positions on add/remove/move/reconcile, move/copy/conflict/same-directory/descendant policy), `scripts/test-desktop-file-icons-host.ps1`, `scripts/test-desktop-context-menu-host.ps1` (desktop/File Manager/Dock menu models and enabled actions), and the modern UI host test (drop-target hit testing, drag feedback and sidebar right-click mapping). StageOnly/fresh-disk QMP preparation: `scripts/test-desktop-file-dnd-qemu.ps1 -StageOnly`; the four-phase QMP run and the right-click QMP checks were still awaiting a free QEMU slot at the time of this note.
+
+Remaining: cross-window copy (Ctrl-drag copy is implemented for File Manager drops and the desktop drop uses the same Ctrl modifier policy), an interactive conflict-resolution dialog (conflicts are currently refused with an error status), multi-window drag progress UI, undo/redo, and Save As/open dialogs for applications. Those are not claimed by this change.
+
 ## Modern UI verification
 
 - Host: `scripts/test-file-manager-modern-ui-host.ps1` covers filtering, layout at 960 × 620 and 640 × 440, scroll/focus, pointer and keyboard command mapping, and light/dark render smoke. It is part of the `host-desktop` validation gate. `scripts/render-file-manager-modern-ui-snapshot.ps1` writes host-rendered PPM/PNG snapshots under `build/tests/`.

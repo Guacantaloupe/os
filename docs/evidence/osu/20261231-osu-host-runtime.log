@@ -1,0 +1,213 @@
+----------------------------------------------------------
+runtime Log (LogLevel: Verbose)
+Running osu 2026.1231.0.0 on .NET 10.0.12
+Environment: Linux (Unix 6.18.33.1), 12 cores 
+----------------------------------------------------------
+2027-01-01 00:34:36 [verbose]: Starting legacy IPC provider...
+2027-01-01 00:34:37 [verbose]: 🖼️ Configuration renderer choice: Automatic
+2027-01-01 00:34:37 [verbose]: 🖼️ Renderer fallback order: [ OpenGL, OpenGL (Experimental), Vulkan (Experimental) ]
+2027-01-01 00:34:37 [verbose]: 🖼️ Initialising "GL" renderer with "OpenGL" surface
+2027-01-01 00:34:37 [verbose]: SDL3 Initialized
+2027-01-01 00:34:37 [verbose]: SDL3 Version: 3.5.0
+2027-01-01 00:34:37 [verbose]: SDL3 Revision: SDL-3.5.0-b733aef
+2027-01-01 00:34:37 [verbose]: SDL3 Video driver: wayland
+2027-01-01 00:34:37 [verbose]: 🖼️ Renderer initialisation failed with:
+2027-01-01 00:34:37 [verbose]: System.InvalidOperationException: Failed to create SDL window. SDL Error: Could not initialize EGL
+2027-01-01 00:34:37 [verbose]: at osu.Framework.Platform.SDL3.SDL3Window.Create()
+2027-01-01 00:34:37 [verbose]: at osu.Framework.Platform.GameHost.SetupRendererAndWindow(IRenderer renderer, GraphicsSurfaceType surfaceType)
+2027-01-01 00:34:37 [verbose]: 🖼️ Initialising "Deferred" renderer with "OpenGL" surface
+2027-01-01 00:34:37 [verbose]: SDL3 Initialized
+2027-01-01 00:34:37 [verbose]: SDL3 Version: 3.5.0
+2027-01-01 00:34:37 [verbose]: SDL3 Revision: SDL-3.5.0-b733aef
+2027-01-01 00:34:37 [verbose]: SDL3 Video driver: wayland
+2027-01-01 00:34:37 [verbose]: 🖼️ Renderer initialisation failed with:
+2027-01-01 00:34:37 [verbose]: System.InvalidOperationException: Failed to create SDL window. SDL Error: Could not initialize EGL
+2027-01-01 00:34:37 [verbose]: at osu.Framework.Platform.SDL3.SDL3Window.Create()
+2027-01-01 00:34:37 [verbose]: at osu.Framework.Platform.GameHost.SetupRendererAndWindow(IRenderer renderer, GraphicsSurfaceType surfaceType)
+2027-01-01 00:34:37 [verbose]: 🖼️ Initialising "Deferred" renderer with "Vulkan" surface
+2027-01-01 00:34:37 [verbose]: SDL3 Initialized
+2027-01-01 00:34:37 [verbose]: SDL3 Version: 3.5.0
+2027-01-01 00:34:37 [verbose]: SDL3 Revision: SDL-3.5.0-b733aef
+2027-01-01 00:34:37 [verbose]: SDL3 Video driver: wayland
+2027-01-01 00:34:37 [verbose]: SDL error: wayland cannot position non-popup windows
+2027-01-01 00:34:37 [verbose]: at SDL_SetWindowPosition(SDLWindowHandle, value.X, value.Y)
+2027-01-01 00:34:37 [verbose]: Updated display mode to desktop resolution: 1920x1200@60, SDL_PIXELFORMAT_XRGB8888
+2027-01-01 00:34:37 [verbose]: Vulkan Initialized
+2027-01-01 00:34:37 [verbose]: Vulkan API Version:    1.4.318
+2027-01-01 00:34:37 [verbose]: Vulkan Driver Version: 25.2.8
+2027-01-01 00:34:37 [verbose]: Vulkan Device:         llvmpipe (LLVM 20.1.2, 256 bits)
+2027-01-01 00:34:37 [verbose]: Vulkan Extensions:     VK_KHR_device_group_creation,VK_KHR_display,VK_KHR_external_fence_capabilities,VK_KHR_external_memory_capabilities,VK_KHR_external_semaphore_capabilities,VK_KHR_get_display_properties2,VK_KHR_get_physical_device_properties2,VK_KHR_get_surface_capabilities2,VK_KHR_surface,VK_KHR_surface_protected_capabilities,VK_KHR_wayland_surface,VK_KHR_xcb_surface,VK_KHR_xlib_surface,VK_EXT_acquire_drm_display,VK_EXT_acquire_xlib_display,VK_EXT_debug_report,VK_EXT_debug_utils,VK_EXT_direct_mode_display,VK_EXT_display_surface_counter,VK_EXT_headless_surface,VK_EXT_surface_maintenance1,VK_EXT_swapchain_colorspace,VK_KHR_portability_enumeration,VK_LUNARG_direct_driver_loading,VK_KHR_8bit_storage,VK_KHR_16bit_storage,VK_KHR_acceleration_structure,VK_KHR_bind_memory2,VK_KHR_buffer_device_address,VK_KHR_compute_shader_derivatives,VK_KHR_copy_commands2,VK_KHR_create_renderpass2,VK_KHR_dedicated_allocation,VK_KHR_deferred_host_operations,VK_KHR_depth_stencil_resolve,VK_KHR_descriptor_update_template,VK_KHR_device_group,VK_KHR_draw_indirect_count,VK_KHR_driver_properties,VK_KHR_dynamic_rendering,VK_KHR_dynamic_rendering_local_read,VK_KHR_external_fence,VK_KHR_external_memory,VK_KHR_external_memory_fd,VK_KHR_external_semaphore,VK_KHR_format_feature_flags2,VK_KHR_get_memory_requirements2,VK_KHR_global_priority,VK_KHR_image_format_list,VK_KHR_imageless_framebuffer,VK_KHR_incremental_present,VK_KHR_index_type_uint8,VK_KHR_line_rasterization,VK_KHR_load_store_op_none,VK_KHR_maintenance1,VK_KHR_maintenance2,VK_KHR_maintenance3,VK_KHR_maintenance4,VK_KHR_maintenance5,VK_KHR_maintenance6,VK_KHR_maintenance7,VK_KHR_maintenance8,VK_KHR_map_memory2,VK_KHR_multiview,VK_KHR_pipeline_library,VK_KHR_push_descriptor,VK_KHR_ray_query,VK_KHR_ray_tracing_maintenance1,VK_KHR_ray_tracing_pipeline,VK_KHR_ray_tracing_position_fetch,VK_KHR_relaxed_block_layout,VK_KHR_sampler_mirror_clamp_to_edge,VK_KHR_sampler_ycbcr_conversion,VK_KHR_separate_depth_stencil_layouts,VK_KHR_shader_atomic_int64,VK_KHR_shader_clock,VK_KHR_shader_draw_parameters,VK_KHR_shader_expect_assume,VK_KHR_shader_float16_int8,VK_KHR_shader_float_controls,VK_KHR_shader_float_controls2,VK_KHR_shader_integer_dot_product,VK_KHR_shader_maximal_reconvergence,VK_KHR_shader_non_semantic_info,VK_KHR_shader_quad_control,VK_KHR_shader_relaxed_extended_instruction,VK_KHR_shader_subgroup_extended_types,VK_KHR_shader_subgroup_rotate,VK_KHR_shader_terminate_invocation,VK_KHR_spirv_1_4,VK_KHR_storage_buffer_storage_class,VK_KHR_swapchain,VK_KHR_swapchain_mutable_format,VK_KHR_synchronization2,VK_KHR_timeline_semaphore,VK_KHR_uniform_buffer_standard_layout,VK_KHR_variable_pointers,VK_KHR_vertex_attribute_divisor,VK_KHR_vulkan_memory_model,VK_KHR_workgroup_memory_explicit_layout,VK_KHR_zero_initialize_workgroup_memory,VK_EXT_4444_formats,VK_EXT_attachment_feedback_loop_dynamic_state,VK_EXT_attachment_feedback_loop_layout,VK_EXT_border_color_swizzle,VK_EXT_calibrated_timestamps,VK_EXT_color_write_enable,VK_EXT_conditional_rendering,VK_EXT_custom_border_color,VK_EXT_depth_bias_control,VK_EXT_depth_clip_control,VK_EXT_depth_clip_enable,VK_EXT_depth_range_unrestricted,VK_EXT_descriptor_buffer,VK_EXT_descriptor_indexing,VK_EXT_device_generated_commands,VK_EXT_dynamic_rendering_unused_attachments,VK_EXT_extended_dynamic_state,VK_EXT_extended_dynamic_state2,VK_EXT_extended_dynamic_state3,VK_EXT_external_memory_dma_buf,VK_EXT_external_memory_host,VK_EXT_fragment_shader_interlock,VK_EXT_graphics_pipeline_library,VK_EXT_hdr_metadata,VK_EXT_host_image_copy,VK_EXT_host_query_reset,VK_EXT_image_2d_view_of_3d,VK_EXT_image_robustness,VK_EXT_image_sliced_view_of_3d,VK_EXT_index_type_uint8,VK_EXT_inline_uniform_block,VK_EXT_legacy_vertex_attributes,VK_EXT_line_rasterization,VK_EXT_load_store_op_none,VK_EXT_memory_budget,VK_EXT_memory_priority,VK_EXT_mesh_shader,VK_EXT_multi_draw,VK_EXT_multisampled_render_to_single_sampled,VK_EXT_mutable_descriptor_type,VK_EXT_nested_command_buffer,VK_EXT_non_seamless_cube_map,VK_EXT_pageable_device_local_memory,VK_EXT_pipeline_creation_cache_control,VK_EXT_pipeline_creation_feedback,VK_EXT_pipeline_library_group_handles,VK_EXT_pipeline_protected_access,VK_EXT_pipeline_robustness,VK_EXT_post_depth_coverage,VK_EXT_primitive_topology_list_restart,VK_EXT_primitives_generated_query,VK_EXT_private_data,VK_EXT_provoking_vertex,VK_EXT_queue_family_foreign,VK_EXT_rasterization_order_attachment_access,VK_EXT_robustness2,VK_EXT_sampler_filter_minmax,VK_EXT_scalar_block_layout,VK_EXT_separate_stencil_usage,VK_EXT_shader_atomic_float,VK_EXT_shader_atomic_float2,VK_EXT_shader_demote_to_helper_invocation,VK_EXT_shader_image_atomic_int64,VK_EXT_shader_object,VK_EXT_shader_replicated_composites,VK_EXT_shader_stencil_export,VK_EXT_shader_subgroup_ballot,VK_EXT_shader_subgroup_vote,VK_EXT_shader_viewport_index_layer,VK_EXT_subgroup_size_control,VK_EXT_swapchain_maintenance1,VK_EXT_texel_buffer_alignment,VK_EXT_tooling_info,VK_EXT_transform_feedback,VK_EXT_vertex_attribute_divisor,VK_EXT_vertex_input_dynamic_state,VK_EXT_ycbcr_2plane_444_formats,VK_EXT_ycbcr_image_arrays,VK_EXT_zero_initialize_device_memory,VK_AMDX_shader_enqueue,VK_ANDROID_external_memory_android_hardware_buffer,VK_ARM_rasterization_order_attachment_access,VK_GOOGLE_decorate_string,VK_GOOGLE_hlsl_functionality1
+2027-01-01 00:34:37 [verbose]: UseStructuredBuffers: True
+2027-01-01 00:34:37 [verbose]: 🖼️ Renderer initialised!
+2027-01-01 00:34:37 [verbose]: Host execution state changed to Running
+2027-01-01 00:34:37 [verbose]: Execution mode changed to MultiThreaded
+2027-01-01 00:34:37 [verbose]: SDL error: wayland: cannot set icon; required xdg_toplevel_icon_v1 protocol not supported
+2027-01-01 00:34:37 [verbose]: at SDL_SetWindowIcon(SDLWindowHandle, surface)
+2027-01-01 00:34:37 [verbose]: 🔈 BASS initialised
+2027-01-01 00:34:37 [verbose]: BASS version:           2.4.18.3
+2027-01-01 00:34:37 [verbose]: BASS FX version:        2.4.12.6
+2027-01-01 00:34:37 [verbose]: BASS MIX version:       2.4.13.1
+2027-01-01 00:34:37 [verbose]: Device:                 No sound
+2027-01-01 00:34:37 [verbose]: Driver:
+2027-01-01 00:34:37 [verbose]: Device period length:   0
+2027-01-01 00:34:37 [verbose]: Device buffer length:   10 ms
+2027-01-01 00:34:37 [verbose]: Update period:          5 ms
+2027-01-01 00:34:37 [verbose]: Playback buffer length: 100 ms
+2027-01-01 00:34:38 [verbose]: Beginning realm file store cleanup
+2027-01-01 00:34:38 [verbose]: Finished realm file store cleanup (0 of 0 deleted)
+2027-01-01 00:34:38 [verbose]: Opened realm "/data/users/osu/share/osu/client.realm" at version 53
+2027-01-01 00:34:38 [verbose]: 🖍️ Shader Texture2D/Texture compiled!
+2027-01-01 00:34:38 [verbose]: 🖍️ Shader Texture2D/CircularProgress compiled!
+2027-01-01 00:34:38 [verbose]: Updated display mode to fullscreen resolution: 1920x1200@60, SDL_PIXELFORMAT_XRGB8888
+2027-01-01 00:34:39 [verbose]: Loading VolumeOverlay...
+2027-01-01 00:34:39 [verbose]: Failed to register Discord URI scheme: System.ComponentModel.Win32Exception (2): An error occurred trying to start process 'xdg-mime' with working directory '/data/users/osu'. No such file or directory
+2027-01-01 00:34:39 [verbose]: at System.Diagnostics.Process.ForkAndExecProcess(ProcessStartInfo startInfo, String resolvedFilename, String[] argv, String[] envp, String cwd, Boolean setCredentials, UInt32 userId, UInt32 groupId, UInt32[] groups, Int32& stdinFd, Int32& stdoutFd, Int32& stderrFd, Boolean usesTerminal, Boolean throwOnNoExec)
+2027-01-01 00:34:39 [verbose]: at System.Diagnostics.Process.StartCore(ProcessStartInfo startInfo)
+2027-01-01 00:34:39 [verbose]: at System.Diagnostics.Process.Start(ProcessStartInfo startInfo)
+2027-01-01 00:34:39 [verbose]: at DiscordRPC.Registry.UnixUriSchemeCreator.RegisterMime(String appid)
+2027-01-01 00:34:39 [verbose]: at DiscordRPC.Registry.UnixUriSchemeCreator.RegisterUriScheme(UriSchemeRegister register)
+2027-01-01 00:34:39 [verbose]: at DiscordRPC.Registry.UriSchemeRegister.RegisterUriScheme()
+2027-01-01 00:34:39 [verbose]: at DiscordRPC.DiscordRpcClient.RegisterUriScheme(String steamAppID, String executable)
+2027-01-01 00:34:39 [verbose]: at osu.Desktop.DiscordRichPresence.load(OsuConfigManager config, SessionStatics session)
+2027-01-01 00:34:40 [verbose]: 🖍️ Shader Texture2D/Blur compiled!
+2027-01-01 00:34:40 [verbose]: 🖍️ Shader Texture2D/Grayscale compiled!
+2027-01-01 00:34:40 [verbose]: Texture 's upload queue is large (100)
+2027-01-01 00:34:40 [verbose]: Loaded VolumeOverlay!
+2027-01-01 00:34:40 [verbose]: Loading FPSCounter...
+2027-01-01 00:34:40 [verbose]: Loaded FPSCounter!
+2027-01-01 00:34:40 [verbose]: Loading OsuLogo...
+2027-01-01 00:34:40 [verbose]: 🖍️ Shader Texture2D/TriangleBorder compiled!
+2027-01-01 00:34:40 [verbose]: Loaded OsuLogo!
+2027-01-01 00:34:40 [verbose]: Loading LocalUserStatisticsProvider...
+2027-01-01 00:34:40 [verbose]: 📺 OsuScreenStack#192(depth:1) loading Loader#339
+2027-01-01 00:34:40 [verbose]: Loaded LocalUserStatisticsProvider!
+2027-01-01 00:34:40 [verbose]: Loading DifficultyRecommender...
+2027-01-01 00:34:40 [verbose]: 📺 OsuScreenStack#192(depth:1) entered Loader#339
+2027-01-01 00:34:40 [verbose]: Loaded DifficultyRecommender!
+2027-01-01 00:34:40 [verbose]: Loading UserStatisticsWatcher...
+2027-01-01 00:34:40 [verbose]: Loaded UserStatisticsWatcher!
+2027-01-01 00:34:40 [verbose]: Loading Toolbar...
+2027-01-01 00:34:40 [verbose]: Texture 's upload queue is large (100)
+2027-01-01 00:34:40 [verbose]: Texture 's upload queue is large (200)
+2027-01-01 00:34:40 [verbose]: Texture 's upload queue is large (100)
+2027-01-01 00:34:40 [verbose]: 🖍️ Shader Texture3D/Texture compiled!
+2027-01-01 00:34:40 [verbose]: Texture 's upload queue is large (100)
+2027-01-01 00:34:40 [verbose]: Loaded Toolbar!
+2027-01-01 00:34:40 [verbose]: Loading OnScreenDisplay...
+2027-01-01 00:34:40 [verbose]: Loaded OnScreenDisplay!
+2027-01-01 00:34:40 [verbose]: Loading NotificationOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded NotificationOverlay!
+2027-01-01 00:34:41 [verbose]: Loading LegacyImportManager...
+2027-01-01 00:34:41 [verbose]: 🖍️ Shader Texture2D/FastCircle compiled!
+2027-01-01 00:34:41 [verbose]: Loaded LegacyImportManager!
+2027-01-01 00:34:41 [verbose]: Loading ScreenshotManager...
+2027-01-01 00:34:41 [verbose]: Loaded ScreenshotManager!
+2027-01-01 00:34:41 [verbose]: Loading VelopackUpdateManager...
+2027-01-01 00:34:41 [verbose]: Loaded VelopackUpdateManager!
+2027-01-01 00:34:41 [verbose]: Loading FirstRunSetupOverlay...
+2027-01-01 00:34:41 [verbose]: VelopackUpdateManager: Update check failed with error (This operation can not be performed in an application that is not installed. Please install the application and try again.)
+2027-01-01 00:34:41 [verbose]: Loaded FirstRunSetupOverlay!
+2027-01-01 00:34:41 [verbose]: Loading ManageCollectionsDialog...
+2027-01-01 00:34:41 [verbose]: Loaded ManageCollectionsDialog!
+2027-01-01 00:34:41 [verbose]: Loading BeatmapListingOverlay...
+2027-01-01 00:34:41 [verbose]: Invalidating working beatmap cache for cYsmix - triangles (peppy) [peppy]
+2027-01-01 00:34:41 [verbose]: Texture 's upload queue is large (100)
+2027-01-01 00:34:41 [verbose]: 🖍️ Shader Texture2D/ArgonBarPath compiled!
+2027-01-01 00:34:41 [verbose]: Texture 's upload queue is large (200)
+2027-01-01 00:34:41 [verbose]: Texture 's upload queue is large (300)
+2027-01-01 00:34:41 [verbose]: Loaded BeatmapListingOverlay!
+2027-01-01 00:34:41 [verbose]: Loading DashboardOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded DashboardOverlay!
+2027-01-01 00:34:41 [verbose]: Loading NewsOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded NewsOverlay!
+2027-01-01 00:34:41 [verbose]: Loading RankingsOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded RankingsOverlay!
+2027-01-01 00:34:41 [verbose]: Loading ChannelManager...
+2027-01-01 00:34:41 [verbose]: Loaded ChannelManager!
+2027-01-01 00:34:41 [verbose]: Loading ChatOverlay...
+2027-01-01 00:34:41 [verbose]: 🖍️ Shader Texture2D/ArgonBarPathBackground compiled!
+2027-01-01 00:34:41 [verbose]: Texture -'s upload queue is large (100)
+2027-01-01 00:34:41 [verbose]: Loaded ChatOverlay!
+2027-01-01 00:34:41 [verbose]: Loading MessageNotifier...
+2027-01-01 00:34:41 [verbose]: Loaded MessageNotifier!
+2027-01-01 00:34:41 [verbose]: Loading SettingsOverlay...
+2027-01-01 00:34:41 [verbose]: Texture -'s upload queue is large (200)
+2027-01-01 00:34:41 [verbose]: Loaded SettingsOverlay!
+2027-01-01 00:34:41 [verbose]: Loading ChangelogOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded ChangelogOverlay!
+2027-01-01 00:34:41 [verbose]: Loading UserProfileOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded UserProfileOverlay!
+2027-01-01 00:34:41 [verbose]: Loading BeatmapSetOverlay...
+2027-01-01 00:34:41 [verbose]: 🖍️ Shader Texture2D/SaturationSelectorBackground compiled!
+2027-01-01 00:34:41 [verbose]: Texture 's upload queue is large (100)
+2027-01-01 00:34:41 [verbose]: Loaded BeatmapSetOverlay!
+2027-01-01 00:34:41 [verbose]: Loading WikiOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded WikiOverlay!
+2027-01-01 00:34:41 [verbose]: Loading SkinEditorOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded SkinEditorOverlay!
+2027-01-01 00:34:41 [verbose]: Loading LoginOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded LoginOverlay!
+2027-01-01 00:34:41 [verbose]: Loading NowPlayingOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded NowPlayingOverlay!
+2027-01-01 00:34:41 [verbose]: Loading AccountCreationOverlay...
+2027-01-01 00:34:41 [verbose]: 📺 ScreenStack#413(depth:1) scheduling push ScreenWelcome#625
+2027-01-01 00:34:41 [verbose]: 🖍️ Shader Texture2D/HueSelectorBackground compiled!
+2027-01-01 00:34:41 [verbose]: Loaded AccountCreationOverlay!
+2027-01-01 00:34:41 [verbose]: Loading DialogOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded DialogOverlay!
+2027-01-01 00:34:41 [verbose]: Loading MedalOverlay...
+2027-01-01 00:34:41 [verbose]: Loaded MedalOverlay!
+2027-01-01 00:34:41 [verbose]: Loading BackgroundDataStoreProcessor...
+2027-01-01 00:34:41 [verbose]: Beginning background data store processing..
+2027-01-01 00:34:41 [verbose]: Loaded BackgroundDataStoreProcessor!
+2027-01-01 00:34:41 [verbose]: Loading RealmDetachedBeatmapStore...
+2027-01-01 00:34:41 [verbose]: Resetting star ratings for osu! (difficulty calculation version updated from 0 to 20260706)
+2027-01-01 00:34:41 [verbose]: Loaded RealmDetachedBeatmapStore!
+2027-01-01 00:34:41 [verbose]: Loading QueueController...
+2027-01-01 00:34:41 [verbose]: Finished resetting 1 beatmap sets for osu!
+2027-01-01 00:34:41 [verbose]: Resetting star ratings for osu!taiko (difficulty calculation version updated from 0 to 20260706)
+2027-01-01 00:34:41 [verbose]: Loaded QueueController!
+2027-01-01 00:34:41 [verbose]: Finished resetting 0 beatmap sets for osu!taiko
+2027-01-01 00:34:41 [verbose]: Resetting star ratings for osu!catch (difficulty calculation version updated from 0 to 20260706)
+2027-01-01 00:34:41 [verbose]: Finished resetting 0 beatmap sets for osu!catch
+2027-01-01 00:34:41 [verbose]: Resetting star ratings for osu!mania (difficulty calculation version updated from 0 to 20241007)
+2027-01-01 00:34:41 [verbose]: Finished resetting 0 beatmap sets for osu!mania
+2027-01-01 00:34:41 [verbose]: Querying for beatmaps with missing star ratings...
+2027-01-01 00:34:41 [verbose]: Found 1 beatmaps which require star rating reprocessing.
+2027-01-01 00:34:41 [verbose]: 🖍️ Shader Texture2D/Path compiled!
+2027-01-01 00:34:41 [verbose]: Invalidating working beatmap cache for cYsmix - triangles (peppy) [peppy]
+2027-01-01 00:34:41 [verbose]: Querying for beatmap sets to reprocess...
+2027-01-01 00:34:41 [verbose]: Querying for beatmaps with missing hitobject counts to reprocess...
+2027-01-01 00:34:41 [verbose]: Querying for scores to reprocess...
+2027-01-01 00:34:41 [verbose]: Querying for scores that need mod multiplier upgrade...
+2027-01-01 00:34:41 [verbose]: Found 0 scores which require mod multiplier upgrade.
+2027-01-01 00:34:41 [verbose]: Querying for scores that need total score conversion...
+2027-01-01 00:34:41 [verbose]: Found 0 scores which require total score conversion.
+2027-01-01 00:34:41 [verbose]: Querying for scores that need rank upgrades...
+2027-01-01 00:34:41 [verbose]: Found 0 scores which require rank upgrades.
+2027-01-01 00:34:41 [verbose]: Cannot backpopulate missing submission/rank dates because the local metadata cache is missing.
+2027-01-01 00:34:41 [verbose]: Local metadata cache doesn't exist, or has too low version to backpopulate user tags, attempting refetch...
+2027-01-01 00:34:42 [verbose]: 🖍️ Shader PathPrepass/PathPrepass compiled!
+2027-01-01 00:34:42 [verbose]: 🖍️ Shader LogoAnimation/LogoAnimation compiled!
+2027-01-01 00:34:42 [verbose]: 🖍️ Shader Texture2D/SpinnerGlow compiled!
+2027-01-01 00:34:42 [verbose]: 🖍️ Shader CursorTrail/Texture compiled!
+2027-01-01 00:34:43 [verbose]: 📺 OsuScreenStack#192(depth:1) suspended Loader#339 (waiting on IntroTriangles#271)
+2027-01-01 00:34:43 [verbose]: 📺 OsuScreenStack#192(depth:2) entered IntroTriangles#271
+2027-01-01 00:34:43 [verbose]: 📺 BackgroundScreenStack#246(depth:1) loading BackgroundScreenDefault#347
+2027-01-01 00:34:43 [verbose]: Game-wide working beatmap updated to cYsmix - triangles (peppy) [peppy]
+2027-01-01 00:34:43 [verbose]: 📺 BackgroundScreenStack#246(depth:1) entered BackgroundScreenDefault#347
+2027-01-01 00:34:43 [verbose]: 🌅 Global background change queued
+2027-01-01 00:34:43 [verbose]: 🌅 Global background change queued
+2027-01-01 00:34:43 [verbose]: 🌅 Global background loading
+2027-01-01 00:34:46 [verbose]: 📺 OsuScreenStack#192(depth:2) suspended IntroTriangles#271 (waiting on MainMenu#212)
+2027-01-01 00:34:46 [verbose]: 📺 OsuScreenStack#192(depth:3) entered MainMenu#212
+2027-01-01 00:34:46 [verbose]: Texture 's upload queue is large (100)
+2027-01-01 00:34:46 [verbose]: 📺 ScreenStack#596(depth:1) loading ScreenWelcome#504
+2027-01-01 00:34:46 [verbose]: ⚠️ Running osu! as root does not improve performance, may break integrations and poses a security risk. Please run the game as a normal user.
+2027-01-01 00:34:46 [verbose]: Texture 's upload queue is large (100)
+2027-01-01 00:34:46 [verbose]: Texture -'s upload queue is large (100)
+2027-01-01 00:34:46 [verbose]: Texture -'s upload queue is large (200)
+2027-01-01 00:34:46 [verbose]: Texture -'s upload queue is large (300)
+2027-01-01 00:34:46 [verbose]: 📺 ScreenStack#596(depth:1) entered ScreenWelcome#504
+2027-01-01 00:34:47 [verbose]: Updating user tags
+2027-01-01 00:34:47 [verbose]: Finished background data store processing!

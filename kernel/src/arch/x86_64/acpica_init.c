@@ -68,3 +68,21 @@ uint32_t acpica_init(void) {
 int acpica_is_loaded(void) {
     return acpica_tables_loaded;
 }
+
+/* Ask ACPICA for the firmware's _Sx sleep type values.  The power service
+ * writes PM1 control itself so it can flush storage and stop other CPUs first;
+ * AcpiEnterSleepState's AcpiOsEnterSleep hook is intentionally unsupported. */
+int acpi_get_sleep_type(uint8_t state, uint32_t *type_a, uint32_t *type_b) {
+    UINT8 a = 0, b = 0;
+    if (!type_a || !type_b || !acpica_tables_loaded) return -1;
+    ACPI_STATUS status = AcpiGetSleepTypeData((UINT8)state, &a, &b);
+    if (ACPI_FAILURE(status)) return -1;
+    *type_a = a;
+    *type_b = b;
+    return 0;
+}
+
+int acpi_reset_system(void) {
+    if (!acpica_tables_loaded) return -1;
+    return ACPI_FAILURE(AcpiReset()) ? -1 : 0;
+}

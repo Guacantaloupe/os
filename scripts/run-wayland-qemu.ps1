@@ -25,6 +25,8 @@ param(
     [switch]$SettingsShortcutTest,
     [switch]$SettingsModernTest,
     [switch]$InputLanguageTest,
+    [switch]$InputMethodCompleteTest,
+    [switch]$InputMethodCompleteResumeTest,
     [switch]$SettingsCompactUi,
     [switch]$FileManagerModernTest,
     [switch]$FileManagerCompactUi,
@@ -34,6 +36,13 @@ param(
     [switch]$SessionLockResumeTest,
     [switch]$SessionPasswordTest,
     [switch]$SessionPasswordResumeTest,
+    # Daily lifecycle acceptance. Data disks are prepared by
+    # scripts/test-daily-lifecycle-qemu.ps1 (preseeded account/boot state).
+    [switch]$DailyLifecycleLoginPowerTest,
+    [switch]$DailyLifecycleRecoveryTest,
+    [switch]$DailyLifecycleRecoverySignInTest,
+    [switch]$DailyLifecycleRestartTest,
+    [switch]$DailyLifecycleUpdateFailTest,
     [switch]$ShortcutEditorTest,
     [switch]$ShortcutEditorResumeTest,
     [switch]$LauncherSearchTest,
@@ -53,6 +62,10 @@ param(
     [switch]$DesktopFilesTest,
     [switch]$DesktopFilesResumeTest,
     [switch]$DesktopFilesRemovedTest,
+    [switch]$DesktopIconFreeTest,
+    [switch]$DesktopIconFreeResumeTest,
+    [switch]$DesktopFileDndTest,
+    [switch]$DesktopFileDndResumeTest,
     [switch]$InstalledCatalogTest,
     [switch]$InstalledCatalogRemoveTest,
     [switch]$InstalledCatalogEmptyTest,
@@ -174,6 +187,16 @@ if ($InputLanguageTest -and (-not $FileManagerOnly -or
     $DesktopFilesTest -or $DesktopFilesResumeTest -or $DesktopFilesRemovedTest -or
     $DesktopIconsTest -or $DesktopIconsResumeTest -or $DesktopIconsRemovedTest)) {
     throw '-InputLanguageTest requires -FileManagerOnly, -DesktopShellBootTest and -DataDisk, with no other Settings/desktop-file/icon phase.'
+}
+if ($InputMethodCompleteTest -and $InputMethodCompleteResumeTest) {
+    throw 'Input method complete and resume phases are separate QEMU runs.'
+}
+if (($InputMethodCompleteTest -or $InputMethodCompleteResumeTest) -and
+    (-not $FileManagerOnly -or -not $DesktopShellBootTest -or -not $DataDisk -or
+    $SettingsModernTest -or $SettingsCompactUi -or $InputLanguageTest -or
+    $DesktopFilesTest -or $DesktopFilesResumeTest -or $DesktopFilesRemovedTest -or
+    $DesktopIconsTest -or $DesktopIconsResumeTest -or $DesktopIconsRemovedTest)) {
+    throw '-InputMethodCompleteTest/-InputMethodCompleteResumeTest require -FileManagerOnly, -DesktopShellBootTest and -DataDisk, with no other Settings/desktop-file/icon phase.'
 }
 $legacyFileManagerTestModes = @(
     $FileManagerShortcutTest, $ShowDesktopTest, $TitlebarDoubleClickTest,
@@ -326,6 +349,15 @@ if ($installedCatalogTests -gt 0 -and
      $installedCatalogTests -ne 1)) {
     throw 'Installed catalog tests require -FileManagerOnly, -DataDisk, and one test mode.'
 }
+$dailyLifecycleTests = @([bool]$DailyLifecycleLoginPowerTest,
+    [bool]$DailyLifecycleRecoveryTest,
+    [bool]$DailyLifecycleRecoverySignInTest,
+    [bool]$DailyLifecycleRestartTest,
+    [bool]$DailyLifecycleUpdateFailTest).Where({ $_ }).Count
+if ($dailyLifecycleTests -gt 0 -and
+    (-not $FileManagerOnly -or -not $DataDisk -or $dailyLifecycleTests -ne 1)) {
+    throw 'Daily lifecycle tests require -FileManagerOnly, -DataDisk and one test mode.'
+}
 if (($DockPinsTest -or $DockPinsResumeTest -or $DockPinsEmptyTest) -and
     (-not $FileManagerOnly -or -not $DataDisk -or
      @([bool]$DockPinsTest, [bool]$DockPinsResumeTest, [bool]$DockPinsEmptyTest).Where({ $_ }).Count -ne 1 -or $LauncherSearchTest -or
@@ -391,6 +423,13 @@ if (@([bool]$DesktopIconsTest, [bool]$DesktopIconsResumeTest,
      @([bool]$DesktopIconsTest, [bool]$DesktopIconsResumeTest,
        [bool]$DesktopIconsRemovedTest).Where({ $_ }).Count -ne 1)) {
     throw 'Desktop icon tests require -FileManagerOnly, -DesktopShellBootTest, -DataDisk and one phase.'
+}
+if (@([bool]$DesktopIconFreeTest, [bool]$DesktopIconFreeResumeTest,
+      [bool]$DesktopFileDndTest, [bool]$DesktopFileDndResumeTest).Where({ $_ }).Count -gt 0 -and
+    (-not $FileManagerOnly -or -not $DesktopShellBootTest -or -not $DataDisk -or
+     @([bool]$DesktopIconFreeTest, [bool]$DesktopIconFreeResumeTest,
+       [bool]$DesktopFileDndTest, [bool]$DesktopFileDndResumeTest).Where({ $_ }).Count -ne 1)) {
+    throw 'Desktop free-position and file drag tests require -FileManagerOnly, -DesktopShellBootTest, -DataDisk and one phase.'
 }
 if (($DesktopContextTest -or $FileManagerIconViewTest) -and (-not $FileManagerOnly -or -not $DataDisk)) {
     throw 'Desktop context and file icon view tests require -FileManagerOnly and -DataDisk.'
@@ -951,7 +990,9 @@ if (($legacySettingsLayout -or $SettingsCompactUi) -and
 # -FileManagerCompactUi forces it for an explicit compact regression.
 $legacyFileManagerLayout =
     ($FileManagerOnly -and (-not $FileManagerModernTest) -and
-        (-not $SettingsModernTest) -and (-not $WindowsStartMenuTest)) -or
+        (-not $SettingsModernTest) -and (-not $WindowsStartMenuTest) -and
+        (-not $DesktopIconFreeTest) -and (-not $DesktopIconFreeResumeTest) -and
+        (-not $DesktopFileDndTest) -and (-not $DesktopFileDndResumeTest)) -or
         $AppLaunchOnly -or $TextInputOnly
 if (($legacyFileManagerLayout -or $FileManagerCompactUi) -and
     $templateLines -notcontains 'module_string: test:file-manager-compact-ui') {
@@ -1050,7 +1091,8 @@ $arguments = @(
     '-drive', "format=raw,file=fat:rw:$bootRoot",
     '-qmp', "tcp:127.0.0.1:$qmpPort,server=on,wait=off",
     '-serial', "file:$log", '-serial', 'null',
-    '-no-reboot', '-no-shutdown')
+    '-no-shutdown')
+if (-not $DailyLifecycleRestartTest) { $arguments += '-no-reboot' }
 if ($CherryUsbHid) {
     $arguments += @(
         # The display console must exist before usb-kbd is realized so its
@@ -1828,12 +1870,15 @@ function Send-QmpRelativeMove([int]$port, [int]$dx, [int]$dy,
     }
 }
 function Send-QmpPointerMove([int]$port, [int]$pointerX, [int]$pointerY,
-                             [int]$targetX, [int]$targetY, [string]$name) {
+                             [int]$targetX, [int]$targetY, [string]$name,
+                             [int]$stepSize = 100, [int]$sleepMs = 100,
+                             [int]$settleMs = 300) {
+    if ($stepSize -le 0) { $stepSize = 100 }
     $deltaX = $targetX - $pointerX
     $deltaY = $targetY - $pointerY
     while ($deltaX -ne 0 -or $deltaY -ne 0) {
-        $stepX = [Math]::Max(-100, [Math]::Min(100, $deltaX))
-        $stepY = [Math]::Max(-100, [Math]::Min(100, $deltaY))
+        $stepX = [Math]::Max(-$stepSize, [Math]::Min($stepSize, $deltaX))
+        $stepY = [Math]::Max(-$stepSize, [Math]::Min($stepSize, $deltaY))
         $events = @()
         if ($stepX -ne 0) {
             $events += @{ type = 'rel'; data = @{ axis = 'x'; value = $stepX } }
@@ -1844,9 +1889,9 @@ function Send-QmpPointerMove([int]$port, [int]$pointerX, [int]$pointerY,
         Send-QmpEvents $port $events "$name-motion-$([Guid]::NewGuid().ToString('N'))"
         $deltaX -= $stepX
         $deltaY -= $stepY
-        Start-Sleep -Milliseconds 100
+        Start-Sleep -Milliseconds $sleepMs
     }
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds $settleMs
     $script:lastQmpPointerX = $targetX
     $script:lastQmpPointerY = $targetY
 }
@@ -2111,10 +2156,12 @@ function Send-QmpComposeSmoke([int]$port) {
     Send-QmpKeyTap $port 'e' 'text-compose-e'
     Write-Output 'QMP injected Compose, apostrophe, and E for the text-input smoke.'
 }
-function Send-QmpKeyTap([int]$port, [string]$qcode, [string]$label) {
+function Send-QmpKeyTap([int]$port, [string]$qcode, [string]$label,
+                        [switch]$PressOnly) {
     Send-QmpEvents $port @(
         @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = $qcode } } }
     ) "$label-down"
+    if ($PressOnly) { return }
     Start-Sleep -Milliseconds 100
     Send-QmpEvents $port @(
         @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = $qcode } } }
@@ -2226,6 +2273,18 @@ function Send-QmpCtrlAltSpace([int]$port) {
         @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'alt' } } },
         @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'ctrl' } } }
     ) 'input-language-switch-up'
+    Start-Sleep -Milliseconds 200
+}
+function Send-QmpCtrlSpace([int]$port) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'ctrl' } } },
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'spc' } } }
+    ) 'input-method-ctrl-space-down'
+    Start-Sleep -Milliseconds 120
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'spc' } } },
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'ctrl' } } }
+    ) 'input-method-ctrl-space-up'
     Start-Sleep -Milliseconds 200
 }
 function Send-QmpShiftTap([int]$port, [string]$key, [string]$label) {
@@ -2625,6 +2684,369 @@ function Test-QmpInputLanguage([int]$port, [string]$path) {
 
     Write-Output 'Input language QMP: selected zh-CN through Settings search, typed nihao and committed UTF-8 你好, and captured the Start menu indicator.'
     Write-Output "Input language QMP acceptance PASS; serial log: $path"
+}
+
+function Send-QmpTextKeys([int]$port, [string]$text, [string]$label) {
+    foreach ($character in $text.ToCharArray()) {
+        if ($character -eq ' ') {
+            Send-QmpKeyTap $port 'spc' $label
+        } elseif ($character -eq '!') {
+            Send-QmpShiftTap $port '1' $label
+        } elseif ($character -eq ',') {
+            Send-QmpKeyTap $port 'comma' $label
+        } elseif ($character -eq "'") {
+            Send-QmpKeyTap $port 'apostrophe' $label
+        } elseif ([char]::IsUpper($character)) {
+            Send-QmpShiftTap $port $character.ToString().ToLower() $label
+        } else {
+            Send-QmpKeyTap $port $character.ToString() $label
+        }
+    }
+}
+
+function Focus-QmpWelcomeInput([int]$port, [string]$path, [int]$welcomeX,
+                               [int]$welcomeY, [int]$screenWidth,
+                               [int]$screenHeight, [string]$label,
+                               [switch]$Initial, [int]$MinimumCount = 0) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $focusBefore = ([regex]::Matches((Read-SerialLog $path),
+        [regex]::Escape('Welcome text-input v3 focus entered'))).Count
+    # The Welcome client auto-focuses its text field on launch.  When the
+    # initial focus is already present, clicking that same field does not
+    # emit a second focus event, so -Initial waits for the cumulative marker.
+    # After closing Settings the field regains focus either automatically or
+    # from the click; callers pass the pre-Settings count + 1 as MinimumCount
+    # because the focus event can arrive during Close-QmpSettings.
+    $target = $focusBefore + 1
+    if ($Initial) { $target = 1 }
+    if ($MinimumCount -gt 0) { $target = $MinimumCount }
+    Send-QmpPointerHome $port $screenWidth $screenHeight "$label-home"
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX `
+        $script:lastQmpPointerY ($welcomeX + 12) ($welcomeY + 12) `
+        "$label-raise"
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX `
+        $script:lastQmpPointerY ($welcomeX + 50) ($welcomeY + 124) `
+        "$label-text-input"
+    Wait-SessionLockMarker $path 'Welcome text-input v3 focus entered' $target
+    Start-Sleep -Milliseconds 300
+}
+
+function Start-QmpWelcomeInput([int]$port, [string]$path, [int]$screenWidth,
+                               [int]$screenHeight, [string]$label) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    Send-QmpMetaTap $port "$label-start-menu"
+    Wait-SessionLockMarker $path 'Windows Start menu opened page=home' 1
+    Send-QmpTextKeys $port 'welcome' "$label-start-menu-search"
+    Start-Sleep -Milliseconds 300
+    Send-QmpKeyTap $port 'ret' "$label-start-menu-launch"
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.welcome' 1
+    Wait-SessionLockRegex $path `
+        'Desktop Session: auto-activated instance \d+ window \d+ \(Welcome to your OS\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' 1
+    $welcome = [regex]::Match((Read-SerialLog $path),
+        'Desktop Session: auto-activated instance \d+ window \d+ \(Welcome to your OS\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $welcome.Success) {
+        throw "Welcome window bounds were not logged in $path"
+    }
+    $welcomeX = [int]$welcome.Groups[1].Value
+    $welcomeY = [int]$welcome.Groups[2].Value
+    Focus-QmpWelcomeInput $port $path $welcomeX $welcomeY $screenWidth `
+        $screenHeight "$label-focus" -Initial
+    return @{ X = $welcomeX; Y = $welcomeY }
+}
+
+function Open-QmpSettingsCategory([int]$port, [string]$path,
+                                  [int]$screenWidth, [int]$screenHeight,
+                                  [string]$query, [int]$categoryIndex,
+                                  [int]$page, [string]$label) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $launchBefore = ([regex]::Matches((Read-SerialLog $path),
+        [regex]::Escape('Global shortcut Settings launched'))).Count
+    $welcomeFocusBefore = ([regex]::Matches((Read-SerialLog $path),
+        [regex]::Escape('Welcome text-input v3 focus entered'))).Count
+    $modernBefore = ([regex]::Matches((Read-SerialLog $path),
+        [regex]::Escape('Settings modern UI ready:'))).Count
+    $frameBefore = ([regex]::Matches((Read-SerialLog $path),
+        [regex]::Escape('Settings modern first frame:'))).Count
+    $boundsBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\) bounds')).Count
+    Send-QmpShortcutChord $port 'i'
+    Wait-SessionLockMarker $path 'Global shortcut Settings launched' `
+        ($launchBefore + 1)
+    Wait-SessionLockMarker $path 'Settings modern UI ready:' ($modernBefore + 1)
+    Wait-SessionLockMarker $path 'Settings modern first frame:' ($frameBefore + 1)
+    Wait-SessionLockRegex $path `
+        'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' ($boundsBefore + 1)
+    Start-Sleep -Milliseconds 300
+    $settingsBounds = Get-SettingsWindowBounds $path
+    $settingsLog = Read-SerialLog $path
+    $settingsLaunches = [regex]::Matches($settingsLog,
+        'app-manager: launched org\.os\.system\.settings instance (\d+)')
+    if (-not $settingsLaunches.Count) {
+        throw 'Input method test could not read the Settings instance id.'
+    }
+    $settingsInstance = [int]$settingsLaunches[$settingsLaunches.Count - 1].Groups[1].Value
+    Send-QmpPointerHome $port $screenWidth $screenHeight "$label-home"
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX `
+        $script:lastQmpPointerY ($settingsBounds.X + 179) `
+        ($settingsBounds.Y + 116) "$label-search"
+    Send-QmpTextKeys $port $query "$label-search-query"
+    $categoryBefore = ([regex]::Matches((Read-SerialLog $path),
+        [regex]::Escape("Settings category opened index=$categoryIndex page=$page"))).Count
+    Send-QmpKeyTap $port 'ret' "$label-search-open"
+    Wait-SessionLockMarker $path `
+        "Settings category opened index=$categoryIndex page=$page" `
+        ($categoryBefore + 1)
+    Start-Sleep -Milliseconds 800
+    return @{ Bounds = $settingsBounds; Instance = $settingsInstance;
+              FocusBefore = $welcomeFocusBefore }
+}
+
+function Close-QmpSettings([int]$port, [string]$path, [int]$settingsInstance,
+                           [string]$label) {
+    Send-QmpAltF4 $port
+    Wait-SessionLockMarker $path `
+        "Wayland app window surface resource reclaimed instance=$settingsInstance" 1
+    Start-Sleep -Milliseconds 500
+}
+
+function Select-QmpInputLanguage([int]$port, [string]$path, [int]$screenWidth,
+                                 [int]$screenHeight, [int]$welcomeX,
+                                 [int]$welcomeY, [string]$query,
+                                 [string]$locale, [int]$engine,
+                                 [string]$label) {
+    $open = Open-QmpSettingsCategory $port $path $screenWidth $screenHeight `
+        'region' 27 17 "$label-settings"
+    Send-QmpCtrlTap $port 'f' "$label-page-search-focus"
+    Send-QmpTextKeys $port $query "$label-page-search"
+    Send-QmpKeyTap $port 'ret' "$label-page-search-done"
+    Send-QmpCtrlTap $port 'down' "$label-select"
+    $languageBefore = ([regex]::Matches((Read-SerialLog $path),
+        [regex]::Escape("Settings language selected: $locale"))).Count
+    Send-QmpCtrlTap $port 'ret' "$label-apply"
+    Wait-SessionLockMarker $path "Settings language selected: $locale" `
+        ($languageBefore + 1)
+    $selectedCount = $languageBefore + 1
+    Close-QmpSettings $port $path $open.Instance "$label-close"
+    $appliedPattern = "Input method language applied: " +
+        [regex]::Escape($locale) + " layout=\d+ engine=$engine"
+    Focus-QmpWelcomeInput $port $path $welcomeX $welcomeY $screenWidth `
+        $screenHeight "$label-focus" -MinimumCount ($open.FocusBefore + 1)
+    # Settings' own text-input focus can keep the IME active, so the service
+    # may already have applied the language while Settings was open.  Wait for
+    # the cumulative count rather than requiring a new event after focus.
+    Wait-SessionLockRegex $path $appliedPattern $selectedCount
+    if ($engine -ne 0) {
+        Wait-SessionLockRegex $path `
+            "Input method dictionary loaded: engine=$engine entries=" `
+            $selectedCount
+    }
+}
+
+function Test-QmpInputMethodComplete([int]$port, [string]$path) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $serial = Read-SerialLog $path
+    $screen = [regex]::Match($serial,
+        'Wayland compositor service ready at /os-wayland-0 width=(\d+) height=(\d+)')
+    if (-not $screen.Success) {
+        throw "Input method complete test could not read the screen size from $path"
+    }
+    $screenWidth = [int]$screen.Groups[1].Value
+    $screenHeight = [int]$screen.Groups[2].Value
+    Wait-SessionLockMarker $path 'Input method popup font loaded: glyphs=' 1
+    Wait-SessionLockMarker $path 'Input method user dictionary empty' 1
+    $welcome = Start-QmpWelcomeInput $port $path $screenWidth $screenHeight `
+        'input-method-start-menu'
+    Select-QmpInputLanguage $port $path $screenWidth $screenHeight `
+        $welcome.X $welcome.Y 'chinese' 'zh-CN' 1 'input-method-zh-cn'
+
+    $settings = Open-QmpSettingsCategory $port $path $screenWidth $screenHeight `
+        'open data' 26 18 'input-method-options-open'
+    Wait-SessionLockMarker $path `
+        'Settings IME preferences read: page=7 flags=12 userdict=0' 1
+    Send-QmpCtrlTap $port '1' 'input-method-fullwidth-on'
+    Send-QmpCtrlTap $port '2' 'input-method-punctuation-on'
+    Send-QmpCtrlTap $port '5' 'input-method-page-size'
+    Wait-SessionLockMarker $path `
+        'Settings IME preferences set: page=9 flags=15 userdict=0' 1
+    Start-Sleep -Milliseconds 800
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-method-settings-options.ppm"
+    Close-QmpSettings $port $path $settings.Instance 'input-method-options-close'
+    Focus-QmpWelcomeInput $port $path $welcome.X $welcome.Y $screenWidth `
+        $screenHeight 'input-method-options-focus' `
+        -MinimumCount ($settings.FocusBefore + 1)
+    Wait-SessionLockRegex $path `
+        'Input method preferences applied: generation=\d+ page=9 flags=15' 1
+
+    Send-QmpTextKeys $port 'nihao' 'input-method-pinyin'
+    Wait-SessionLockMarker $path `
+        'Wayland input-method popup cursor-anchored render PASS' 1
+    Start-Sleep -Milliseconds 500
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-method-candidates.ppm"
+    Send-QmpKeyTap $port 'pgdn' 'input-method-page-down'
+    Wait-SessionLockRegex $path `
+        'Input method candidate page: selected=9 count=\d+' 1
+    Send-QmpKeyTap $port 'pgup' 'input-method-page-up'
+    Wait-SessionLockRegex $path `
+        'Input method candidate page: selected=0 count=\d+' 1
+    Send-QmpKeyTap $port 'down' 'input-method-candidate-down'
+    Wait-SessionLockRegex $path `
+        'Input method candidate move: selected=1 count=\d+' 1
+    Send-QmpKeyTap $port 'up' 'input-method-candidate-up'
+    Wait-SessionLockRegex $path `
+        'Input method candidate move: selected=0 count=\d+' 1
+    Send-QmpKeyTap $port '2' 'input-method-learn-user-word'
+    Wait-SessionLockMarker $path 'Welcome text-input commit bytes=e4bda0e58fb7' 1
+    Wait-SessionLockMarker $path 'Input method user dictionary saved: entries=1' 1
+    Wait-SessionLockMarker $path `
+        'Wayland input-method popup hide after commit PASS' 1
+    Write-Output 'Input method QMP: candidate paging, arrow selection, digit selection, and user learning passed.'
+
+    Send-QmpTextKeys $port 'woxiangyaochifan' 'input-method-long-pinyin'
+    Start-Sleep -Milliseconds 500
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-method-long-pinyin.ppm"
+    Send-QmpKeyTap $port '3' 'input-method-long-sentence'
+    Wait-SessionLockMarker $path `
+        'Welcome text-input commit bytes=e68891e683b3e8a681e59083e9a5ad' 1
+    Wait-SessionLockMarker $path 'Input method user dictionary saved: entries=2' 1
+    Send-QmpTextKeys $port "xi'an" 'input-method-forced-segmentation'
+    Send-QmpKeyTap $port 'spc' 'input-method-forced-segmentation-commit'
+    Wait-SessionLockMarker $path 'Welcome text-input commit bytes=e8a5bfe5ae89' 1
+    Send-QmpTextKeys $port 'ni,' 'input-method-punctuation'
+    Wait-SessionLockMarker $path 'Welcome text-input commit bytes=e4bda0efbc8c' 1
+    Write-Output 'Input method QMP: long Pinyin, forced segmentation, and punctuation passed.'
+
+    Select-QmpInputLanguage $port $path $screenWidth $screenHeight `
+        $welcome.X $welcome.Y 'japanese' 'ja-JP' 3 'input-method-ja-jp'
+    Send-QmpTextKeys $port 'nihongo' 'input-method-japanese'
+    Send-QmpKeyTap $port 'spc' 'input-method-japanese-commit'
+    Wait-SessionLockMarker $path `
+        'Welcome text-input commit bytes=e697a5e69cace8aa9e' 1
+    Select-QmpInputLanguage $port $path $screenWidth $screenHeight `
+        $welcome.X $welcome.Y 'korean' 'ko-KR' 4 'input-method-ko-kr'
+    Send-QmpTextKeys $port 'gksrmf' 'input-method-korean'
+    Send-QmpKeyTap $port 'spc' 'input-method-korean-commit'
+    Wait-SessionLockMarker $path `
+        'Welcome text-input commit bytes=ed959ceab88020' 1
+    Select-QmpInputLanguage $port $path $screenWidth $screenHeight `
+        $welcome.X $welcome.Y 'vietnamese' 'vi-VN' 5 'input-method-vi-vn'
+    Send-QmpTextKeys $port 'tieengs' 'input-method-vietnamese'
+    Send-QmpKeyTap $port 'spc' 'input-method-vietnamese-commit'
+    Wait-SessionLockMarker $path `
+        'Welcome text-input commit bytes=7469e1babf6e6720' 1
+    Write-Output 'Input method QMP: Japanese, Korean, and Vietnamese conversions passed.'
+
+    Select-QmpInputLanguage $port $path $screenWidth $screenHeight `
+        $welcome.X $welcome.Y 'taiwan' 'zh-TW' 2 'input-method-zh-tw'
+    Send-QmpTextKeys $port 'su3cl3' 'input-method-zhuyin'
+    Send-QmpKeyTap $port 'spc' 'input-method-zhuyin-commit'
+    Wait-SessionLockMarker $path 'Welcome text-input commit bytes=e4bda0e5a5bd' 1
+    Write-Output 'Input method QMP: multiplayer Zhuyin with tones passed.'
+
+    Select-QmpInputLanguage $port $path $screenWidth $screenHeight `
+        $welcome.X $welcome.Y 'france' 'fr-FR' 0 'input-method-fr-fr'
+    Send-QmpKeyTap $port 'bracket_left' 'input-method-dead-circumflex'
+    Start-Sleep -Milliseconds 400
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-method-dead-key.ppm"
+    Send-QmpKeyTap $port 'e' 'input-method-dead-e'
+    Wait-SessionLockMarker $path 'Welcome text-input commit bytes=c3aa' 1
+    Write-Output 'Input method QMP: French direct-layout dead key composed e circumflex.'
+
+    Select-QmpInputLanguage $port $path $screenWidth $screenHeight `
+        $welcome.X $welcome.Y 'chinese' 'zh-CN' 1 'input-method-zh-cn-final'
+    Send-QmpCtrlSpace $port
+    Wait-SessionLockMarker $path 'Input method mode: English' 1
+    # The Welcome client logs its pending commit once per frame.  Send the
+    # English/number/symbol sequence one character at a time and wait for each
+    # marker; blasting all seven keys can overwrite pending_commit before the
+    # next frame and make the log miss an intermediate character.
+    foreach ($pair in @(@('a','61'), @('b','62'), @('c','63'),
+                        @('1','31'), @('2','32'), @('3','33'),
+                        @('comma','2c'))) {
+        $commitBefore = ([regex]::Matches((Read-SerialLog $path),
+            [regex]::Escape("Welcome text-input commit bytes=$($pair[1])"))).Count
+        Send-QmpKeyTap $port $pair[0] 'input-method-english'
+        Wait-SessionLockMarker $path `
+            "Welcome text-input commit bytes=$($pair[1])" ($commitBefore + 1)
+    }
+    Send-QmpCtrlSpace $port
+    Wait-SessionLockMarker $path 'Input method mode: Native' 1
+    Send-QmpShiftTap $port 'spc' 'input-method-width-half'
+    Wait-SessionLockMarker $path 'Input method width: half' 1
+    Send-QmpShiftTap $port 'spc' 'input-method-width-full'
+    Wait-SessionLockMarker $path 'Input method width: full' 1
+    Write-Output 'Input method QMP: English/number mode and Shift+Space width toggle passed.'
+
+    $settings = Open-QmpSettingsCategory $port $path $screenWidth $screenHeight `
+        'open data' 26 18 'input-method-final-options-open'
+    Wait-SessionLockMarker $path `
+        'Settings IME preferences read: page=9 flags=15 userdict=2' 1
+    Start-Sleep -Milliseconds 800
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-method-settings-final.ppm"
+    Close-QmpSettings $port $path $settings.Instance 'input-method-final-options-close'
+    Focus-QmpWelcomeInput $port $path $welcome.X $welcome.Y $screenWidth `
+        $screenHeight 'input-method-final-focus' `
+        -MinimumCount ($settings.FocusBefore + 1)
+    $launcherBefore = ([regex]::Matches((Read-SerialLog $path),
+        [regex]::Escape('Wayland Windows key tap toggled launcher'))).Count
+    Send-QmpMetaTap $port 'input-method-start-menu-indicator'
+    Wait-SessionLockMarker $path 'Wayland Windows key tap toggled launcher' `
+        ($launcherBefore + 1)
+    Start-Sleep -Milliseconds 400
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-method-start-menu.ppm"
+    Send-QmpKeyTap $port 'esc' 'input-method-start-menu-close'
+    Write-Output 'Input method QMP acceptance PASS; serial log: ' + $path
+}
+
+function Test-QmpInputMethodCompleteResume([int]$port, [string]$path) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $serial = Read-SerialLog $path
+    $screen = [regex]::Match($serial,
+        'Wayland compositor service ready at /os-wayland-0 width=(\d+) height=(\d+)')
+    if (-not $screen.Success) {
+        throw "Input method resume test could not read the screen size from $path"
+    }
+    $screenWidth = [int]$screen.Groups[1].Value
+    $screenHeight = [int]$screen.Groups[2].Value
+    Wait-SessionLockMarker $path 'Input language restored: zh-CN' 1
+    Wait-SessionLockMarker $path 'IME preferences restored: page=9 flags=15' 1
+    Wait-SessionLockMarker $path 'Input method user dictionary loaded: entries=2' 1
+    Wait-SessionLockRegex $path `
+        'Input method preferences restored: generation=\d+ page=9 flags=15' 1
+    Wait-SessionLockMarker $path 'Input method language applied: zh-CN layout=0 engine=1' 1
+    $welcome = Start-QmpWelcomeInput $port $path $screenWidth $screenHeight `
+        'input-method-resume-start-menu'
+    Send-QmpTextKeys $port 'nihao' 'input-method-resume-learned-nihao'
+    Send-QmpKeyTap $port 'spc' 'input-method-resume-learned-nihao-commit'
+    Wait-SessionLockMarker $path 'Welcome text-input commit bytes=e4bda0e58fb7' 1
+    Send-QmpTextKeys $port 'woxiangyaochifan' 'input-method-resume-learned-long'
+    Send-QmpKeyTap $port 'spc' 'input-method-resume-learned-long-commit'
+    Wait-SessionLockMarker $path `
+        'Welcome text-input commit bytes=e68891e683b3e8a681e59083e9a5ad' 1
+    Send-QmpTextKeys $port 'ni,' 'input-method-resume-punctuation'
+    Wait-SessionLockMarker $path 'Welcome text-input commit bytes=e4bda0efbc8c' 1
+    Write-Output 'Input method resume QMP: learned words, punctuation, and restored language passed.'
+
+    $settings = Open-QmpSettingsCategory $port $path $screenWidth $screenHeight `
+        'open data' 26 18 'input-method-resume-options-open'
+    Wait-SessionLockMarker $path `
+        'Settings IME preferences read: page=9 flags=15 userdict=2' 1
+    Start-Sleep -Milliseconds 800
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-method-resume-settings.ppm"
+    Send-QmpCtrlTap $port '6' 'input-method-resume-clear-userdict'
+    Wait-SessionLockMarker $path 'Settings IME user dictionary cleared: userdict=0' 1
+    Close-QmpSettings $port $path $settings.Instance 'input-method-resume-options-close'
+    Focus-QmpWelcomeInput $port $path $welcome.X $welcome.Y $screenWidth `
+        $screenHeight 'input-method-resume-focus' `
+        -MinimumCount ($settings.FocusBefore + 1)
+    Wait-SessionLockMarker $path 'Input method user dictionary cleared: generation=' 1
+    Write-Output 'Input method resume QMP acceptance PASS; serial log: ' + $path
 }
 
 function Test-QmpFileManagerModern([int]$port, [string]$path) {
@@ -3821,6 +4243,69 @@ function Test-QmpSessionPasswordResume([int]$port, [string]$path) {
     Wait-SessionLockMarker $path 'Wayland session unlocked'
     Write-Output 'Changed session password restored after reboot PASS.'
 }
+function Test-QmpDailyLifecycleLoginPower([int]$port, [string]$path) {
+    # A preseeded password account is on the login screen. Sign in, lock,
+    # then use the sign-in power menu to power the machine off.
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session unlocked'
+    Send-QmpSessionLock $port
+    Wait-SessionLockMarker $path 'Wayland session lock screen opened'
+    Send-QmpKeyTap $port 'esc' 'daily-lifecycle-power-menu'
+    Wait-SessionLockMarker $path 'Wayland session power menu opened'
+    Send-QmpKeyTap $port 'down' 'daily-lifecycle-power-restart-row'
+    Send-QmpKeyTap $port 'down' 'daily-lifecycle-power-off-row'
+    Send-QmpKeyTap $port 'ret' 'daily-lifecycle-power-accept' -PressOnly
+    Wait-SessionLockMarker $path 'Wayland session power menu: power off selected'
+    Write-Output 'Login, lock and sign-in power-menu power off PASS.'
+}
+function Test-QmpDailyLifecycleRecovery([int]$port, [string]$path,
+                                         [switch]$SignIn) {
+    # The recovery menu is already on screen; Enter picks "Continue to desktop".
+    Send-QmpKeyTap $port 'ret' 'daily-lifecycle-recovery-continue'
+    Wait-SessionLockMarker $path 'System recovery: continue selected'
+    if ($SignIn) {
+        # A password account returns to the sign-in screen after the
+        # recovery choice; the boot is only successful after that sign-in.
+        Send-QmpSessionPassword $port
+        Wait-SessionLockMarker $path 'Wayland session unlocked'
+    }
+    Wait-SessionLockMarker $path 'System boot: desktop ready'
+    Write-Output 'Recovery menu continue to desktop PASS.'
+}
+function Test-QmpDailyLifecycleRestart([int]$port, [string]$path) {
+    # Sign in, lock, then restart through the sign-in power menu.  The test
+    # then waits for the second boot, signs the same single account in again
+    # (the lock screen marker) and powers off to let the harness finish.
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session unlocked'
+    Send-QmpSessionLock $port
+    Wait-SessionLockMarker $path 'Wayland session lock screen opened'
+    Send-QmpKeyTap $port 'esc' 'daily-restart-power-menu'
+    Wait-SessionLockMarker $path 'Wayland session power menu opened'
+    Send-QmpKeyTap $port 'down' 'daily-restart-row'
+    Send-QmpKeyTap $port 'ret' 'daily-restart-accept' -PressOnly
+    Wait-SessionLockMarker $path 'Wayland session power menu: restart selected'
+    Wait-SessionLockMarker $path 'Wayland compositor service ready at /os-wayland-0' 2
+    Wait-SessionLockMarker $path 'Wayland session restored locked' 2
+    Send-QmpKeyTap $port 'esc' 'daily-restart-second-power-menu'
+    Wait-SessionLockMarker $path 'Wayland session power menu opened' 2
+    Send-QmpKeyTap $port 'down' 'daily-restart-second-restart-row'
+    Send-QmpKeyTap $port 'down' 'daily-restart-second-power-off-row'
+    Send-QmpKeyTap $port 'ret' 'daily-restart-second-power-accept' -PressOnly
+    Wait-SessionLockMarker $path 'Wayland session power menu: power off selected'
+    Write-Output 'Lock, restart, second boot sign-in and power off PASS.'
+}
+function Test-QmpDailyLifecycleUpdateFail([int]$port, [string]$path) {
+    # At the sign-in screen, do not sign in; power off through the power menu.
+    # This deliberately leaves the pending update unverified for the next boot.
+    Send-QmpKeyTap $port 'esc' 'daily-update-power-menu'
+    Wait-SessionLockMarker $path 'Wayland session power menu opened'
+    Send-QmpKeyTap $port 'down' 'daily-update-power-restart-row'
+    Send-QmpKeyTap $port 'down' 'daily-update-power-off-row'
+    Send-QmpKeyTap $port 'ret' 'daily-update-power-accept' -PressOnly
+    Wait-SessionLockMarker $path 'Wayland session power menu: power off selected'
+    Write-Output 'Update verification boot ended without sign-in PASS.'
+}
 function Test-QmpSessionLock([int]$port, [string]$path) {
     Send-QmpSessionLock $port
     Wait-SessionLockMarker $path 'Wayland session lock screen opened'
@@ -3855,6 +4340,242 @@ function Test-QmpSessionLockResume([int]$port, [string]$path) {
     Wait-SessionLockMarker $path 'Wayland session unlocked'
     Write-Output 'Wayland session lock restored after reboot and authenticated PASS.'
 }
+function Send-QmpFileDrag([int]$port, [int]$fromX, [int]$fromY,
+                          [int]$toX, [int]$toY, [string]$name) {
+    Send-QmpPointerMove $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $fromX $fromY "$name-hover"
+    Send-QmpLeftButtonDown $port "$name-down"
+    Start-Sleep -Milliseconds 250
+    # A client-handled drag renders on every motion event.  Give the guest
+    # time to drain the relative pointer queue so the drop really lands on
+    # the requested desktop/window coordinate instead of a stale position.
+    Send-QmpPointerMove $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $toX $toY "$name-drag" -StepSize 40 -SleepMs 180 -SettleMs 900
+    Start-Sleep -Milliseconds 500
+    Send-QmpLeftButtonUp $port "$name-up"
+}
+
+# Desktop free-position persistence and real File Manager <-> desktop file
+# drag-and-drop.  Phases reuse one fresh /data disk:
+#   free-create  drag the Settings icon to a free position, persist it
+#   free-resume  restart and right-click the saved position
+#   dnd-create   File Manager item -> desktop, then desktop file -> folder
+#   dnd-resume   restart and confirm the moved files and desktop state persisted
+# Set OS_DESKTOP_FREE_STATE to a host file to carry the saved slot/x/y from
+# free-create to free-resume.
+function Test-QmpDesktopFileDnd([int]$port, [string]$path, [string]$phase) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $serial = Read-SerialLog $path
+    $screen = [regex]::Match($serial,
+        'Wayland compositor service ready at /os-wayland-0 width=(\d+) height=(\d+) pointer_x=(-?\d+) pointer_y=(-?\d+)')
+    if (-not $screen.Success -or [int]$screen.Groups[1].Value -lt 400) {
+        throw 'Desktop free-position/file drag test geometry unavailable.'
+    }
+    $sw = [int]$screen.Groups[1].Value
+    $sh = [int]$screen.Groups[2].Value
+    $columns = [int][Math]::Floor(($sw - 16) / 88)
+    if ($columns -lt 1) { throw 'Desktop icon grid is unavailable.' }
+    $stateFile = $env:OS_DESKTOP_FREE_STATE
+
+    if ($phase -eq 'free-create') {
+        Wait-SessionLockMarker $path 'Desktop files refreshed volume=1 count=1' 1
+        Wait-SessionLockMarker $path 'Desktop shortcut Settings default added slot=' 1
+        $current = Read-SerialLog $path
+        $settings = [regex]::Match($current,
+            'Desktop shortcut Settings default added slot=(\d+)')
+        if (-not $settings.Success) { throw 'Settings default slot was not logged.' }
+        $settingsSlot = [int]$settings.Groups[1].Value
+        $sx = 12 + ($settingsSlot % $columns) * 88
+        $sy = 8 + [int][Math]::Floor($settingsSlot / $columns) * 96
+        $targetX = $sw - 120
+        $targetY = 260
+        Send-QmpPointerHome $port $sw $sh 'desktop-free-home'
+        Send-QmpFileDrag $port ($sx + 40) ($sy + 44) ($targetX + 40) ($targetY + 44) 'desktop-free-drag'
+        Wait-SessionLockRegex $path ("Desktop shortcut moved slot=" + $settingsSlot +
+            " to x=-?\d+ y=-?\d+") 1
+        $after = Read-SerialLog $path
+        $moved = [regex]::Match($after,
+            ("Desktop shortcut moved slot=" + $settingsSlot +
+             " to x=(-?\d+) y=(-?\d+)"))
+        if (-not $moved.Success) { throw 'Free-position move marker was not found.' }
+        $savedX = [int]$moved.Groups[1].Value
+        $savedY = [int]$moved.Groups[2].Value
+        if ($savedX -lt 0 -or $savedY -lt 0 -or
+            $savedX + 80 -gt $sw -or $savedY + 88 -gt $sh) {
+            throw "Free desktop position $savedX,$savedY is outside the output."
+        }
+        if ($stateFile) {
+            Set-Content -LiteralPath $stateFile -Encoding ascii `
+                -Value "$settingsSlot $savedX $savedY"
+        }
+        Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+            ($savedX + 40) ($savedY + 44) 'desktop-free-context' 'right'
+        Wait-SessionLockMarker $path ("Desktop context opened icon=" + ($settingsSlot + 1)) 1
+        Send-QmpKeyTap $port 'esc' 'desktop-free-context-close'
+        Save-QemuDisplaySnapshot -Port $port -Path "$path.desktop-free-create.ppm"
+        Write-Output "Desktop free-position create phase PASS: slot=$settingsSlot position=$savedX,$savedY"
+        return
+    }
+    if ($phase -eq 'free-resume') {
+        if (-not $stateFile -or -not (Test-Path -LiteralPath $stateFile -PathType Leaf)) {
+            throw 'Desktop free-position state file is missing; run free-create first.'
+        }
+        $parts = (Get-Content -LiteralPath $stateFile -Raw).Trim().Split(' ')
+        if ($parts.Count -ne 3) { throw 'Desktop free-position state file is malformed.' }
+        $settingsSlot = [int]$parts[0]
+        $savedX = [int]$parts[1]
+        $savedY = [int]$parts[2]
+        Wait-SessionLockMarker $path 'Desktop shortcuts restored generation=' 1
+        Wait-SessionLockMarker $path ("Desktop icon position slot=" + $settingsSlot +
+            " x=$savedX y=$savedY") 1
+        Send-QmpPointerHome $port $sw $sh 'desktop-free-resume-home'
+        Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+            ($savedX + 40) ($savedY + 44) 'desktop-free-resume-context' 'right'
+        Wait-SessionLockMarker $path ("Desktop context opened icon=" + ($settingsSlot + 1)) 1
+        Send-QmpKeyTap $port 'esc' 'desktop-free-resume-context-close'
+        Save-QemuDisplaySnapshot -Port $port -Path "$path.desktop-free-resume.ppm"
+        Write-Output "Desktop free-position resume phase PASS: slot=$settingsSlot position=$savedX,$savedY"
+        return
+    }
+    if ($phase -eq 'dnd-create') {
+        Wait-SessionLockMarker $path 'Desktop files refreshed volume=1 count=1' 1
+        $shortcutBefore = ([regex]::Matches((Read-SerialLog $path),
+            'Global shortcut File Manager launched')).Count
+        $focusBefore = ([regex]::Matches((Read-SerialLog $path),
+            'File Manager: keyboard focus entered')).Count
+        $modernBefore = ([regex]::Matches((Read-SerialLog $path),
+            'File Manager modern UI ready:')).Count
+        $boundsBefore = ([regex]::Matches((Read-SerialLog $path),
+            'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds')).Count
+        Send-QmpShortcutChord $port 'e'
+        Wait-SessionLockMarker $path 'Global shortcut File Manager launched' ($shortcutBefore + 1)
+        Wait-SessionLockMarker $path 'File Manager: keyboard focus entered' ($focusBefore + 1)
+        Wait-SessionLockMarker $path 'File Manager modern UI ready:' ($modernBefore + 1)
+        Wait-SessionLockMarker $path 'File Manager modern first frame:' 1
+        Wait-SessionLockRegex $path 'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' ($boundsBefore + 1)
+        $bounds = Get-FileManagerWindowBounds $path
+        # Home contains Desktop/, Archive/ and notes.txt in directory
+        # enumeration order: the third card is notes.txt.  (The first failed
+        # attempt selected the second card, which is Archive.)
+        $itemTwoX = $bounds.X + 702
+        $itemTwoY = $bounds.Y + 232
+        # After notes.txt moves out, Home enumeration is Desktop/, Archive/:
+        # Archive is the second card, not the first.
+        $folderX = $bounds.X + 521
+        $folderY = $bounds.Y + 232
+        # File Manager -> desktop: third home card (notes.txt) to the desktop
+        # strip just above the File Manager window.  Keep the x position the
+        # same as the source card so the drag is a short vertical move and the
+        # guest cannot lag behind a long diagonal pointer batch.
+        $dropX = $itemTwoX
+        $dropY = [Math]::Max(12, $bounds.Y - 60)
+        if ($dropY -ge $bounds.Y) { throw 'Desktop drop strip above the window is unavailable.' }
+        Send-QmpPointerHome $port $sw $sh 'dnd-fm-to-desktop-home'
+        Send-QmpFileDrag $port $itemTwoX $itemTwoY $dropX $dropY 'dnd-fm-to-desktop'
+        Wait-SessionLockMarker $path 'File Manager: selection index=2 name=notes.txt' 1
+        Wait-SessionLockMarker $path 'File Manager: drag started count=1 path=/data/home/notes.txt' 1
+        Wait-SessionLockMarker $path 'Desktop file drop: moved=1 copied=0 skipped=0 conflicts=0 failed=0 target=/data/home/Desktop' 1
+        Wait-SessionLockMarker $path 'Desktop files refreshed volume=1 count=2' 1
+        Save-QemuDisplaySnapshot -Port $port -Path "$path.dnd-fm-to-desktop.ppm"
+        # Desktop -> File Manager: the outbox.txt icon (slot 1) into the
+        # Archive folder card in the still-open File Manager window.
+        Send-QmpPointerHome $port $sw $sh 'dnd-desktop-to-fm-home'
+        Send-QmpFileDrag $port 104 12 $folderX $folderY 'dnd-desktop-to-fm'
+        Wait-SessionLockMarker $path 'File Manager: drag drop requesting files target=/data/home/Archive' 1
+        Wait-SessionLockMarker $path 'File Manager: drag decoded count=1 cut=1 target=/data/home/Archive' 1
+        Wait-SessionLockMarker $path 'File Manager: transfer paste PASS' 1
+        Wait-SessionLockMarker $path 'File Manager: transfer batch completed=1 failed=0' 1
+        Wait-SessionLockMarker $path 'Desktop files refreshed volume=1 count=1' 1
+        Save-QemuDisplaySnapshot -Port $port -Path "$path.dnd-desktop-to-fm.ppm"
+        Write-Output 'Desktop <-> File Manager drag move create phase PASS'
+        return
+    }
+    # dnd-resume
+    Wait-SessionLockMarker $path 'Desktop shortcuts restored generation=' 1
+    Wait-SessionLockMarker $path 'Desktop files refreshed volume=1 count=1' 1
+    Send-QmpPointerHome $port $sw $sh 'dnd-resume-home'
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.dnd-resume.ppm"
+
+    # Right-click menus on the resumed desktop.  The free-position state file
+    # carries the Settings icon slot and saved x/y from the create phase.
+    if (-not $stateFile -or -not (Test-Path -LiteralPath $stateFile -PathType Leaf)) {
+        throw 'Desktop menu test state file is missing.'
+    }
+    $parts = (Get-Content -LiteralPath $stateFile -Raw).Trim().Split(' ')
+    if ($parts.Count -ne 3) { throw 'Desktop menu state file is malformed.' }
+    $settingsSlot = [int]$parts[0]
+    $savedX = [int]$parts[1]
+    $savedY = [int]$parts[2]
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        700 700 'dnd-resume-desktop-background-menu' 'right'
+    Wait-SessionLockMarker $path 'Desktop context opened icon=0' 1
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.desktop-background-menu.ppm"
+    Send-QmpKeyTap $port 'esc' 'dnd-resume-desktop-background-menu-close'
+    Start-Sleep -Milliseconds 300
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($savedX + 40) ($savedY + 44) 'dnd-resume-desktop-icon-menu' 'right'
+    Wait-SessionLockMarker $path ("Desktop context opened icon=" + ($settingsSlot + 1)) 1
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.desktop-icon-menu.ppm"
+    Send-QmpKeyTap $port 'esc' 'dnd-resume-desktop-icon-menu-close'
+    Start-Sleep -Milliseconds 300
+
+    $shortcutBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Global shortcut File Manager launched')).Count
+    $focusBefore = ([regex]::Matches((Read-SerialLog $path),
+        'File Manager: keyboard focus entered')).Count
+    $modernBefore = ([regex]::Matches((Read-SerialLog $path),
+        'File Manager modern UI ready:')).Count
+    $modernFirstBefore = ([regex]::Matches((Read-SerialLog $path),
+        'File Manager modern first frame:')).Count
+    $boundsBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds')).Count
+    Send-QmpShortcutChord $port 'e'
+    Wait-SessionLockMarker $path 'Global shortcut File Manager launched' ($shortcutBefore + 1)
+    Wait-SessionLockMarker $path 'File Manager: keyboard focus entered' ($focusBefore + 1)
+    Wait-SessionLockMarker $path 'File Manager modern UI ready:' ($modernBefore + 1)
+    Wait-SessionLockMarker $path 'File Manager modern first frame:' ($modernFirstBefore + 1)
+    Wait-SessionLockRegex $path 'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' ($boundsBefore + 1)
+    $bounds = Get-FileManagerWindowBounds $path
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($bounds.X + 355) ($bounds.Y + 232) 'dnd-resume-file-item-menu' 'right'
+    Wait-SessionLockMarker $path 'File Manager: context menu opened' 1
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.file-item-menu.ppm"
+    Send-QmpKeyTap $port 'r' 'dnd-resume-file-item-menu-refresh'
+    Wait-SessionLockMarker $path 'File Manager: refreshed path=/data/home items=2' 1
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($bounds.X + 800) ($bounds.Y + 500) 'dnd-resume-file-empty-menu' 'right'
+    Wait-SessionLockMarker $path 'File Manager: context menu opened' 2
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.file-empty-menu.ppm"
+    Send-QmpKeyTap $port 'r' 'dnd-resume-file-empty-menu-refresh'
+    Wait-SessionLockMarker $path 'File Manager: refreshed path=/data/home items=2' 2
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($bounds.X + 76) ($bounds.Y + 125) 'dnd-resume-file-sidebar-menu' 'right'
+    Wait-SessionLockMarker $path 'File Manager: sidebar context menu opened' 1
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.file-sidebar-menu.ppm"
+    Send-QmpKeyTap $port 'esc' 'dnd-resume-file-sidebar-menu-close'
+    Wait-SessionLockMarker $path 'File Manager: context menu closed' 1
+
+    # Dock/taskbar window item: defaults pin File Manager, Settings and
+    # Terminal, and the open File Manager window merges into the first item.
+    $dockSerial = Read-SerialLog $path
+    if ($dockSerial -notmatch 'Dock (pins restored count=3|defaults initialized)') {
+        throw 'Dock defaults/three pins were not present for the menu test.'
+    }
+    $dockLayout = Get-QmpDockLayout $sw $sh 3
+    if ($dockLayout.Width -le 0) { throw 'Dock menu geometry unavailable.' }
+    $dockX = $dockLayout.Start + [int][Math]::Truncate($dockLayout.Width / 2)
+    $dockY = $sh - 24
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $dockX $dockY 'dnd-resume-dock-window-menu' 'right'
+    Wait-SessionLockRegex $path 'Dock context menu opened entry=6 window=\d+ count=1 pinned=1' 1
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.dock-window-menu.ppm"
+    Send-QmpKeyTap $port 'down' 'dnd-resume-dock-window-menu-down'
+    Send-QmpKeyTap $port 'ret' 'dnd-resume-dock-window-menu-activate'
+    Wait-SessionLockMarker $path 'Dock context activated window id=' 1
+
+    Write-Output 'Desktop <-> File Manager drag move and right-click menu resume phase PASS'
+}
+
 function Test-QmpDesktopIcons([int]$port, [string]$path, [string]$phase) {
     $serial = Read-SerialLog $path
     $screen = [regex]::Match($serial,
@@ -4898,6 +5619,7 @@ try {
         throw "Desktop startup timed out. Inspect $log"
     }
     $waylandPassed = $false
+    $dailyLifecyclePassed = $false
 $sdlPassed = $false
     $mesaPassed = $false
     $dpdkEalPassed = $false
@@ -5122,16 +5844,66 @@ $sdlPassed = $false
                 Test-QmpSessionPasswordResume $qmpPort $log
                 $sessionLockResumePassed = $true
             }
-            if ($FileManagerOnly -and (-not ($SessionLockResumeTest -or $SessionPasswordResumeTest) -or $sessionLockResumePassed) -and
+            if ($DailyLifecycleLoginPowerTest -and -not $dailyLifecyclePassed -and
+                $text.Contains('Wayland session restored locked') -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0')) {
+                Test-QmpDailyLifecycleLoginPower $qmpPort $log
+                $dailyLifecyclePassed = $true
+                $waylandPassed = $true
+            }
+            if ($DailyLifecycleRecoveryTest -and -not $dailyLifecyclePassed -and
+                $text.Contains('System recovery:') -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0')) {
+                Test-QmpDailyLifecycleRecovery $qmpPort $log
+                $dailyLifecyclePassed = $true
+                $waylandPassed = $true
+            }
+            if ($DailyLifecycleRecoverySignInTest -and -not $dailyLifecyclePassed -and
+                $text.Contains('System recovery:') -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0')) {
+                Test-QmpDailyLifecycleRecovery $qmpPort $log -SignIn
+                $dailyLifecyclePassed = $true
+                $waylandPassed = $true
+            }
+            if ($DailyLifecycleUpdateFailTest -and -not $dailyLifecyclePassed -and
+                $text.Contains('Wayland session restored locked') -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0')) {
+                Test-QmpDailyLifecycleUpdateFail $qmpPort $log
+                $dailyLifecyclePassed = $true
+                $waylandPassed = $true
+            }
+            if ($DailyLifecycleRestartTest -and -not $dailyLifecyclePassed -and
+                $text.Contains('Wayland session restored locked') -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0')) {
+                Test-QmpDailyLifecycleRestart $qmpPort $log
+                $dailyLifecyclePassed = $true
+                $waylandPassed = $true
+            }
+            if ($FileManagerOnly -and
+                -not $DailyLifecycleLoginPowerTest -and
+                -not $DailyLifecycleRecoveryTest -and
+                -not $DailyLifecycleRecoverySignInTest -and
+                -not $DailyLifecycleRestartTest -and
+                -not $DailyLifecycleUpdateFailTest -and
+                (-not ($SessionLockResumeTest -or $SessionPasswordResumeTest) -or $sessionLockResumePassed) -and
                 -not $fileManagerLaunchInjected -and
                 $text.Contains('Wayland compositor service ready at /os-wayland-0') -and
                 (($DesktopShellBootTest -and $text.Contains('Wayland desktop frame presented') -and
-                  $text.Contains('Dock defaults initialized')) -or
+                  ($text.Contains('Dock defaults initialized') -or
+                   $text.Contains('Dock pins restored count='))) -or
                  ((-not $DesktopShellBootTest) -and $text.Contains('Welcome: desktop catalog returned')))) {
                 if ($DesktopShellBootTest -and $text.Contains('Wayland welcome: separate client connected')) {
                     throw 'Normal desktop startup unexpectedly launched the Welcome window.'
                 }
-                if ($DesktopFilesTest -or $DesktopFilesResumeTest -or $DesktopFilesRemovedTest) {
+                if ($DesktopIconFreeTest -or $DesktopIconFreeResumeTest -or
+                    $DesktopFileDndTest -or $DesktopFileDndResumeTest) {
+                    $phase = if ($DesktopIconFreeTest) { 'free-create' } elseif
+                        ($DesktopIconFreeResumeTest) { 'free-resume' } elseif
+                        ($DesktopFileDndTest) { 'dnd-create' } else { 'dnd-resume' }
+                    Test-QmpDesktopFileDnd $qmpPort $log $phase
+                    $fileManagerTestPassed = $true
+                    $waylandPassed = $true
+                } elseif ($DesktopFilesTest -or $DesktopFilesResumeTest -or $DesktopFilesRemovedTest) {
                     $phase = if ($DesktopFilesTest) { 'create' } elseif ($DesktopFilesResumeTest) {
                         'resume'
                     } else { 'removed' }
@@ -5143,6 +5915,16 @@ $sdlPassed = $false
                         'remove'
                     } else { 'removed' }
                     Test-QmpDesktopIcons $qmpPort $log $phase
+                    $fileManagerTestPassed = $true
+                    $waylandPassed = $true
+                } elseif ($InputMethodCompleteTest) {
+                    Test-QmpInputMethodComplete $qmpPort $log
+                    $inputLanguagePassed = $true
+                    $fileManagerTestPassed = $true
+                    $waylandPassed = $true
+                } elseif ($InputMethodCompleteResumeTest) {
+                    Test-QmpInputMethodCompleteResume $qmpPort $log
+                    $inputLanguagePassed = $true
                     $fileManagerTestPassed = $true
                     $waylandPassed = $true
                 } elseif ($InputLanguageTest) {
@@ -6143,6 +6925,8 @@ $sdlPassed = $false
         $settingsPointerSpeedInjected -and $settingsPointerSpeedPassed
     } elseif ($VirtioInput) {
         $virtioInputPassed
+    } elseif ($dailyLifecycleTests -gt 0) {
+        $dailyLifecyclePassed
     } else {
         $MesaOnly -or $SdlOnly -or $CherryUsbOnly -or $waylandPassed
     }
@@ -6160,6 +6944,10 @@ $sdlPassed = $false
         (-not $RequireCherryUsbPosix -or $cherryUsbPosixPassed) -and
         (-not $VirtioInput -or $virtioInputPassed) -and
         (-not $CherryUsbHid -or $cherryUsbHidPassed)
+    # Daily lifecycle cases intentionally power off/reboot before the generic
+    # Wayland/SMP progress markers can be reached.  Their own QMP case marker
+    # is the acceptance authority for this profile.
+    if ($dailyLifecycleTests -gt 0) { $passed = $dailyLifecyclePassed }
     if ($passed -and $PostPassSeconds -gt 0) {
         Start-Sleep -Seconds $PostPassSeconds
         $postPassText = Read-SerialLog $log
@@ -6229,6 +7017,10 @@ $sdlPassed = $false
             throw "Wayland Alt+Tab/Meta+Tab focus cycling/dismissal did not pass; inspect $log"
         }
         Write-Output "Wayland Alt+Tab and Meta+Tab QEMU acceptance passed; serial log: $log"
+    } elseif ($DesktopIconFreeTest -or $DesktopIconFreeResumeTest -or
+              $DesktopFileDndTest -or $DesktopFileDndResumeTest) {
+        if (-not $fileManagerTestPassed) { throw "Desktop free-position/file drag acceptance failed; inspect $log" }
+        Write-Output "Desktop free-position and file drag QEMU acceptance passed; serial log: $log"
     } elseif ($DesktopFilesTest -or $DesktopFilesResumeTest -or $DesktopFilesRemovedTest -or
               $DesktopIconsTest -or $DesktopIconsResumeTest -or $DesktopIconsRemovedTest) {
         if (-not $fileManagerTestPassed) { throw "Desktop icon acceptance failed; inspect $log" }
@@ -6257,9 +7049,12 @@ $sdlPassed = $false
     } elseif ($SettingsModernTest) {
         if (-not $settingsModernPassed) { throw "Modern Settings acceptance failed; inspect $log" }
         Write-Output "Modern Settings QEMU acceptance passed; serial log: $log"
-    } elseif ($InputLanguageTest) {
+    } elseif ($InputLanguageTest -or $InputMethodCompleteTest -or $InputMethodCompleteResumeTest) {
         if (-not $inputLanguagePassed) { throw "Input language QMP acceptance failed; inspect $log" }
         Write-Output "Input language QMP acceptance passed (43-language catalog, Settings selection, Ctrl+Alt+Space switch, Welcome commits); serial log: $log"
+    } elseif ($dailyLifecycleTests -gt 0) {
+        if (-not $dailyLifecyclePassed) { throw "Daily lifecycle acceptance failed; inspect $log" }
+        Write-Output "Daily lifecycle QMP acceptance passed; serial log: $log"
     } elseif ($NotificationShortcutTest) {
         if (-not $fileManagerTestPassed) { throw "Notification Center shortcut acceptance failed; inspect $log" }
         Write-Output "Notification Center shortcut (Meta+A) QEMU acceptance passed; serial log: $log"

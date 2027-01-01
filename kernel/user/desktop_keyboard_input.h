@@ -2,6 +2,8 @@
 #define OS_DESKTOP_KEYBOARD_INPUT_H
 
 #include "desktop_keyboard_layouts.h"
+#include "desktop_keyboard_dead.h"
+#include "desktop_dead_key_compositions.h"
 
 /*
  * Translate one evdev keycode plus the desktop's modifier state into the
@@ -25,6 +27,20 @@ static inline uint32_t os_desktop_keyboard_char(uint32_t layout, uint32_t key,
     if (caps && case_pair) use_shift = !use_shift;
     int level = (altgr ? 2 : 0) + (use_shift ? 1 : 0);
     return entry->cp[level];
+}
+
+static inline uint8_t os_desktop_keyboard_dead(uint32_t layout, uint32_t key,
+                                               int shift, int caps,
+                                               int altgr) {
+    if (layout >= OS_DESKTOP_KEYBOARD_LAYOUT_COUNT || key >= 128U)
+        return 0;
+    const os_desktop_key_char_t *entry =
+        &os_desktop_keyboard_layouts[layout][key];
+    int case_pair = (entry->case_pair >> (altgr ? 1U : 0U)) & 1U;
+    int use_shift = shift != 0;
+    if (caps && case_pair) use_shift = !use_shift;
+    int level = (altgr ? 2 : 0) + (use_shift ? 1 : 0);
+    return os_desktop_keyboard_dead_codes[layout][key][level];
 }
 
 #endif

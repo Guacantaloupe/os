@@ -36,7 +36,12 @@
 #include "desktop_notification_store.h"
 #include "desktop_dock_pins.h"
 #include "desktop_icon_layout.h"
+#include "desktop_icon_positions.h"
+#include "desktop_context_menu.h"
 #include "desktop_file_icons.h"
+#include "desktop_file_drag.h"
+#include "desktop_file_clipboard.h"
+#include "desktop_file_transfer.h"
 #include "desktop_launcher_layout.h"
 #include "desktop_launcher_sections.h"
 #include "desktop_start_menu.h"
@@ -89,6 +94,8 @@
 #include "os-blue-wallpaper.h"
 #include "../include/abi/linux_display.h"
 #include "../include/abi/session_credential.h"
+#include "../include/abi/user_account.h"
+#include "../include/abi/system_boot.h"
 
 _Static_assert(SESSION_LOCK_ITERATIONS == OS_SESSION_CREDENTIAL_ITERATIONS,
                "session credential iteration mismatch");
@@ -101,6 +108,8 @@ _Static_assert(SESSION_LOCK_SALT_SIZE == 16 && SESSION_LOCK_DIGEST_SIZE == 32,
 #include "../include/abi/desktop_session.h"
 #include "../include/abi/desktop_language.h"
 #include "../include/abi/desktop_input_language_config.h"
+#include "../include/abi/desktop_ime_preferences.h"
+#include "desktop_ime_userdict.h"
 #include "wayland_keymap.h"
 #include "wayland_keymap_dvorak.h"
 #include "desktop_xkb_keymaps.h"
@@ -169,7 +178,7 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WL_DEMO_APP_MENU_ROW_HEIGHT 36U
 #define WL_DEMO_DESKTOP_MENU_WIDTH 216U
 #define WL_DEMO_DESKTOP_MENU_ROW_HEIGHT 36U
-#define WL_DEMO_DESKTOP_MENU_ROWS 6U
+#define WL_DEMO_DESKTOP_MENU_ROWS 7U
 #define WL_DEMO_DESKTOP_MENU_HEIGHT (8U + WL_DEMO_DESKTOP_MENU_ROWS * WL_DEMO_DESKTOP_MENU_ROW_HEIGHT)
 #define WL_DEMO_MAX_DESKTOP_APPS \
     (OS_BUILTIN_APP_COUNT + OS_APP_MANAGER_INSTALLED_LIMIT)
@@ -671,6 +680,21 @@ struct compositor_state {
     session_lock_t session_lock;
     uint8_t session_lock_shift;
     int session_lock_persistence;
+    /* Single local account and boot-health state (see abi/user_account.h and
+     * abi/system_boot.h).  The account is the only one this OS supports. */
+    os_user_account_v1_t account;
+    int account_known;
+    int account_persistent;
+    int account_signin_blocked;
+    os_system_boot_v1_t system_boot;
+    int system_boot_known;
+    int system_boot_notified;
+    int system_recovery_active;
+    uint8_t system_recovery_selected;
+    int session_lock_power_menu;
+    uint8_t session_lock_power_selected;
+    /* -1 none, 0 restart, 1 power off; executed after the Settings reply. */
+    int pending_power_action;
     struct wl_display *display;
     struct wl_global *compositor_global;
     struct wl_global *subcompositor_global;
@@ -852,6 +876,10 @@ struct compositor_state {
     unsigned desktop_icon_drop;
     int32_t desktop_icon_press_x, desktop_icon_press_y;
     int desktop_icon_dragging, desktop_icon_picker;
+    int32_t desktop_icon_grab_x, desktop_icon_grab_y;
+    int32_t desktop_icon_drag_x, desktop_icon_drag_y;
+    int desktop_icon_drag_wayland;
+    int desktop_icon_drag_slot;
     uint64_t desktop_icon_last_ms;
     uint8_t desktop_icon_key_owned[128];
     int32_t interactive_pointer_x;
@@ -919,6 +947,10 @@ struct compositor_state {
     uint32_t keyboard_layout;
     uint32_t input_language;
     uint64_t input_language_generation;
+    uint32_t ime_page_size;
+    uint32_t ime_prefs_flags;
+    uint64_t ime_prefs_generation;
+    uint32_t ime_userdict_clear_generation;
     uint32_t keyboard_repeat_rate_hz;
     uint32_t keyboard_repeat_delay_ms;
     uint32_t pointer_speed_percent;
@@ -995,6 +1027,14 @@ struct compositor_state {
     uint64_t dock_group_entry_id;
     uint32_t dock_group_selected;
     uint32_t dock_group_first;
+    int dock_menu_open;
+    int32_t dock_menu_x, dock_menu_y, dock_menu_hover;
+    uint64_t dock_menu_entry_id;
+    uint64_t dock_menu_window_id;
+    uint32_t dock_menu_window_count;
+    int dock_menu_pinned;
+    int dock_menu_is_window;
+    int dock_menu_minimized;
     uint64_t snap_anchor_id;
     uint64_t snap_selected_id;
     uint32_t snap_edge;
@@ -1064,6 +1104,11 @@ struct data_source_state {
     uint32_t actions;
     int actions_set;
     int used;
+    /* Desktop-originated drags have no client resource; the compositor
+     * supplies this uri-list payload itself. */
+    int internal_owned;
+    char *internal_payload;
+    size_t internal_length;
 };
 
 struct data_offer_state {
@@ -1629,6 +1674,12 @@ static int desktop_icons_commit(compositor_state_t *state,
                                 const desktop_icon_layout_t *next);
 static int desktop_files_refresh(compositor_state_t *state, int force);
 static int desktop_files_load(compositor_state_t *state);
+static unsigned desktop_file_volume(void);
+static const char *desktop_file_root(unsigned volume);
+static const char *desktop_settings_storage_path(const char *persistent_path,
+                                                 const char *fallback_path);
+static const char *desktop_settings_read_path(const char *persistent_path,
+                                              const char *fallback_path);
 static int desktop_files_commit(compositor_state_t *state,
                                 const desktop_file_layout_t *next);
 static int desktop_dock_pin_toggle(compositor_state_t *state, uint32_t index);
@@ -1697,6 +1748,18 @@ static int surface_is_subsurface_of(const surface_state_t *surface,
                                     const surface_state_t *ancestor);
 static void data_drag_cancel(compositor_state_t *state, int notify_source);
 static void data_drag_leave(compositor_state_t *state);
+static void render_dock_menu(compositor_state_t *state, uint32_t width,
+                             uint32_t height);
+static surface_state_t *desktop_window_find(compositor_state_t *state,
+                                            uint64_t window_id);
+static int desktop_icon_begin_wayland_drag(compositor_state_t *state);
+static int desktop_paste_selection(compositor_state_t *state,
+                                   const char *directory);
+static int desktop_icon_drop_target(const compositor_state_t *state,
+                                    unsigned slot,
+                                    desktop_icon_position_t desired,
+                                    desktop_icon_position_t *out,
+                                    unsigned *legacy_slot);
 static uint32_t input_time_milliseconds(void);
 static int input_timer_callback(void *data);
 static int compositor_ensure_input_timer(compositor_state_t *state);
@@ -3979,10 +4042,52 @@ static int window_menu_row_at(const compositor_state_t *state,
            (int32_t)WL_DEMO_WINDOW_MENU_ROW_HEIGHT;
 }
 
-static unsigned desktop_context_rows(const compositor_state_t *state) {
-    if (!state || !state->desktop_context_icon) return WL_DEMO_DESKTOP_MENU_ROWS;
+static int desktop_context_file_clipboard_available(
+    const compositor_state_t *state) {
+    if (!state || !state->selection_source ||
+        !state->selection_source->resource) return 0;
+    const data_source_state_t *source = state->selection_source;
+    for (uint32_t i = 0; i < source->mime_count; ++i) {
+        if (!strcmp(source->mime_types[i], OS_FILE_CLIPBOARD_URI_MIME) ||
+            !strcmp(source->mime_types[i], OS_FILE_CLIPBOARD_GNOME_MIME))
+            return 1;
+    }
+    return 0;
+}
+
+static os_menu_kind_t desktop_context_menu_kind(const compositor_state_t *state) {
+    if (!state || !state->desktop_context_icon)
+        return OS_MENU_KIND_DESKTOP_BACKGROUND;
     unsigned slot = state->desktop_context_icon - 1U;
-    return slot < DESKTOP_ICON_SLOTS && state->desktop_file_kinds[slot] ? 3U : 2U;
+    return slot < DESKTOP_ICON_SLOTS && state->desktop_file_kinds[slot]
+        ? OS_MENU_KIND_DESKTOP_FILE : OS_MENU_KIND_DESKTOP_APP;
+}
+
+static unsigned desktop_context_menu_build(const compositor_state_t *state,
+                                           os_menu_item_t *items,
+                                           unsigned capacity) {
+    if (!state) return 0;
+    uint32_t flags = 0;
+    if (desktop_context_file_clipboard_available(state))
+        flags |= OS_MENU_FLAG_FILE_CLIPBOARD;
+    if (state->desktop_context_icon) {
+        unsigned slot = state->desktop_context_icon - 1U;
+        if (slot < DESKTOP_ICON_SLOTS && state->desktop_file_kinds[slot]) {
+            const char *root = desktop_file_root(desktop_file_volume());
+            if (root && access(root, W_OK) == 0) flags |= OS_MENU_FLAG_WRITABLE;
+        } else if (slot < DESKTOP_ICON_SLOTS) {
+            uint64_t entry = state->desktop_icons.entries[slot];
+            if (entry && desktop_dock_pins_index(&state->dock_pins, entry) >= 0)
+                flags |= OS_MENU_FLAG_PINNED;
+        }
+    }
+    return os_menu_build(desktop_context_menu_kind(state), flags, items,
+                         capacity);
+}
+
+static unsigned desktop_context_rows(const compositor_state_t *state) {
+    os_menu_item_t items[OS_MENU_MAX_ITEMS];
+    return desktop_context_menu_build(state, items, OS_MENU_MAX_ITEMS);
 }
 
 static unsigned desktop_context_height(const compositor_state_t *state) {
@@ -4001,12 +4106,14 @@ static int desktop_context_row_at(const compositor_state_t *state,
 }
 
 static int desktop_context_show(compositor_state_t *state, int32_t x, int32_t y) {
-    if (!state || state->screen.width < WL_DEMO_DESKTOP_MENU_WIDTH + 8U ||
-        state->screen.height < WL_DEMO_DESKTOP_MENU_HEIGHT + 56U) return 0;
+    if (!state || state->screen.width < WL_DEMO_DESKTOP_MENU_WIDTH + 8U)
+        return 0;
     state->desktop_context_icon = 0;
+    unsigned menu_height = desktop_context_height(state);
+    if (state->screen.height < menu_height + 56U) return 0;
     int32_t right = (int32_t)(state->screen.width - WL_DEMO_DESKTOP_MENU_WIDTH - 4U);
     int32_t bottom = (int32_t)(state->screen.height -
-        WL_DEMO_DESKTOP_MENU_HEIGHT - dock_height((uint32_t)state->screen.height) - 4U);
+        menu_height - dock_height((uint32_t)state->screen.height) - 4U);
     state->desktop_context_x = x < 4 ? 4 : x > right ? right : x;
     state->desktop_context_y = y < 4 ? 4 : y > bottom ? bottom : y;
     state->desktop_context_hover = -1;
@@ -4240,29 +4347,27 @@ static void render_desktop_context(compositor_state_t *state,
             WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U,
             9U, 0xff1c2633U);
     }
-    static const char *const labels[] = {
-        "Refresh desktop", "System Settings", "File Manager", "Add app shortcut",
-        "Open desktop folder", "New folder"
-    };
-    static const char *const icon_labels[] = {"Open", "Remove shortcut"};
-    static const char *const file_labels[] = {"Open", "Show in File Manager", "Move to Trash"};
-    int file_icon = state->desktop_context_icon &&
-        state->desktop_file_kinds[state->desktop_context_icon - 1U];
-    for (uint32_t row = 0; row < desktop_context_rows(state); ++row) {
+    os_menu_item_t menu_items[OS_MENU_MAX_ITEMS];
+    unsigned menu_rows = desktop_context_menu_build(state, menu_items,
+                                                    OS_MENU_MAX_ITEMS);
+    for (uint32_t row = 0; row < menu_rows; ++row) {
         uint32_t row_y = y + 4U + row * WL_DEMO_DESKTOP_MENU_ROW_HEIGHT;
         int hovered = (int32_t)row == state->desktop_context_hover;
-        if (hovered)
+        int enabled = (menu_items[row].flags & OS_MENU_ITEM_ENABLED) != 0;
+        if (hovered && enabled)
             dock_fill_round_rect(state, width, height, x + 5U, row_y,
                 WL_DEMO_DESKTOP_MENU_WIDTH - 10U, WL_DEMO_DESKTOP_MENU_ROW_HEIGHT,
                 7U, fluent2 ? menu.row_hover
                             : os_desktop_accent_colors(
                                   state->desktop_accent).selection);
         os_shell_font_draw(state->scene_pixels, width, height,
-            file_icon ? file_labels[row] : state->desktop_context_icon ? icon_labels[row] : labels[row],
+            menu_items[row].label,
             (int32_t)(x + 16U), (int32_t)(row_y + 9U),
             WL_DEMO_DESKTOP_MENU_WIDTH - 32U,
-            fluent2 ? (hovered ? menu.row_hover_text : menu.text_primary)
-                    : 0xffedf4fbU);
+            fluent2 ? (!enabled ? menu.text_disabled
+                               : hovered ? menu.row_hover_text
+                                         : menu.text_primary)
+                    : (!enabled ? 0xff77869aU : 0xffedf4fbU));
     }
 }
 
@@ -6637,7 +6742,7 @@ static const char *desktop_file_root(unsigned volume) {
 
 static int desktop_file_launch(compositor_state_t *state, unsigned slot, unsigned action) {
     if (!state || state->app_launcher_endpoint_handle < 0 ||
-        action < DESKTOP_FILE_OPEN || action > DESKTOP_FILE_NEW_FOLDER) return -1;
+        action < DESKTOP_FILE_OPEN || action > DESKTOP_FILE_ACTION_MAX) return -1;
     desktop_file_item_t item = {
         .magic = DESKTOP_FILE_ITEM_MAGIC, .version = 1U,
         .volume = desktop_file_volume(), .action = action
@@ -6680,36 +6785,160 @@ static int desktop_file_launch(compositor_state_t *state, unsigned slot, unsigne
     return 0;
 }
 
-/* Desktop icons occupy a grid below the top edge and above the taskbar. */
+/* Desktop icons occupy the work area below the top edge and above the dock.
+ * Free positions are clamped to this rectangle; the legacy grid remains the
+ * default layout and the first-run placement for new items. */
 static unsigned desktop_icon_columns(const compositor_state_t *state) {
     if (!state || state->screen.width < 104) return 0;
     return ((unsigned)state->screen.width - 16U) / 88U;
 }
 
+static void desktop_icon_workarea(const compositor_state_t *state,
+                                  desktop_icon_workarea_t *area) {
+    if (!area) return;
+    int32_t width = state ? (int32_t)state->screen.width : 0;
+    int32_t height = state ? (int32_t)state->screen.height : 0;
+    int32_t dock = state ? (int32_t)dock_height((uint32_t)height) : 0;
+    area->left = 4;
+    area->top = 4;
+    area->right = width > 8 ? width - 4 : 4;
+    area->bottom = height - dock > 8 ? height - dock - 4 : 4;
+}
+
+static int desktop_icon_slot_occupied(const compositor_state_t *state,
+                                      unsigned slot) {
+    return state && slot < DESKTOP_ICON_SLOTS &&
+        (state->desktop_icons.entries[slot] ||
+         state->desktop_file_kinds[slot]);
+}
+
+static int desktop_icon_slot_owns_position(const compositor_state_t *state,
+                                           unsigned slot,
+                                           desktop_icon_position_t *position) {
+    if (!state || !position || slot >= DESKTOP_ICON_SLOTS) return 0;
+    if (state->desktop_file_kinds[slot])
+        return desktop_file_layout_position_get(&state->desktop_files, slot,
+                                                position);
+    if (state->desktop_icons.entries[slot])
+        return desktop_icon_position_get(&state->desktop_icons, slot, position);
+    return 0;
+}
+
+/* Position actually used for drawing and hit testing: the stored free
+ * position, clamped to the current work area, or the legacy grid cell for
+ * icons saved by a version 1 layout. */
+static int desktop_icon_slot_position(const compositor_state_t *state,
+                                      unsigned slot,
+                                      desktop_icon_position_t *out) {
+    if (!state || !out || slot >= DESKTOP_ICON_SLOTS ||
+        !state->screen.width || !state->screen.height) return 0;
+    desktop_icon_workarea_t area;
+    desktop_icon_workarea(state, &area);
+    desktop_icon_position_t position;
+    if (!desktop_icon_slot_owns_position(state, slot, &position)) {
+        if (!desktop_icon_position_default(slot, state->screen.width, area,
+                                           &position))
+            return 0;
+    } else position = desktop_icon_position_clamp(position, area);
+    *out = position;
+    return 1;
+}
+
 static int desktop_icon_cell(const compositor_state_t *state, unsigned slot,
                              uint32_t *x, uint32_t *y) {
-    unsigned columns = desktop_icon_columns(state);
-    if (!columns || slot >= DESKTOP_ICON_SLOTS) return 0;
-    uint64_t left = 12U + (uint64_t)(slot % columns) * 88U;
-    uint64_t top = 8U + (uint64_t)(slot / columns) * 96U;
-    unsigned height = (unsigned)state->screen.height;
-    unsigned dock = dock_height(height);
-    if (height <= dock + 8U || top + 88U > height - dock ||
-        left + 80U > (unsigned)state->screen.width) return 0;
-    if (x) *x = (uint32_t)left;
-    if (y) *y = (uint32_t)top;
+    if (!state || slot >= DESKTOP_ICON_SLOTS || !state->screen.width ||
+        !state->screen.height) return 0;
+    desktop_icon_position_t position;
+    if (!desktop_icon_slot_position(state, slot, &position)) return 0;
+    if (x) *x = (uint32_t)position.x;
+    if (y) *y = (uint32_t)position.y;
     return 1;
 }
 
 static int desktop_icon_slot_at(const compositor_state_t *state, int32_t x, int32_t y) {
-    if (x < 12 || y < 8) return -1;
-    unsigned columns = desktop_icon_columns(state);
-    if (!columns) return -1;
-    unsigned dx = (unsigned)(x - 12), dy = (unsigned)(y - 8);
-    if (dx % 88U >= 80U || dy % 96U >= 88U || dx / 88U >= columns) return -1;
-    uint64_t slot = (uint64_t)(dy / 96U) * columns + dx / 88U;
-    return slot < DESKTOP_ICON_SLOTS && desktop_icon_cell(state, (unsigned)slot, NULL, NULL)
-        ? (int)slot : -1;
+    if (!state || x < 0 || y < 0) return -1;
+    for (unsigned slot = 0; slot < DESKTOP_ICON_SLOTS; ++slot) {
+        if (!desktop_icon_slot_occupied(state, slot)) continue;
+        desktop_icon_position_t position;
+        if (!desktop_icon_slot_position(state, slot, &position)) continue;
+        if (desktop_icon_position_hit(position, x, y)) return (int)slot;
+    }
+    return -1;
+}
+
+static void desktop_icon_collect_positions(const compositor_state_t *state,
+                                           desktop_icon_position_t *positions,
+                                           uint8_t *occupied) {
+    if (!state || !positions || !occupied) return;
+    for (unsigned slot = 0; slot < DESKTOP_ICON_SLOTS; ++slot) {
+        occupied[slot] = (uint8_t)(desktop_icon_slot_occupied(state, slot) ? 1 : 0);
+        positions[slot] = desktop_icon_position_unset();
+        if (occupied[slot])
+            (void)desktop_icon_slot_position(state, slot, &positions[slot]);
+    }
+}
+
+/* Persist the resolved layout after loading, a desktop file scan, an icon
+ * picker insertion or an output resize.  Icons without saved positions get
+ * the legacy grid cell, off-screen positions are clamped and overlaps are
+ * pushed apart.  Layouts already in the resolved state are not rewritten. */
+static void desktop_icon_positions_resolve_state(compositor_state_t *state) {
+    if (!state || !state->desktop_settings_persistence_enabled ||
+        !state->screen.width || !state->screen.height) return;
+    desktop_icon_position_t positions[DESKTOP_ICON_SLOTS];
+    uint8_t occupied[DESKTOP_ICON_SLOTS];
+    desktop_icon_collect_positions(state, positions, occupied);
+    desktop_icon_workarea_t area;
+    desktop_icon_workarea(state, &area);
+    desktop_icon_positions_resolve(positions, occupied, DESKTOP_ICON_SLOTS,
+        state->screen.width, area, DESKTOP_ICON_POSITION_SNAP_DEFAULT);
+    desktop_icon_layout_t icons = state->desktop_icons;
+    desktop_file_layout_t *files = calloc(1, sizeof(*files));
+    if (!files) return;
+    *files = state->desktop_files;
+    int icons_changed = 0, files_changed = 0;
+    for (unsigned slot = 0; slot < DESKTOP_ICON_SLOTS; ++slot) {
+        if (!occupied[slot]) continue;
+        if (state->desktop_file_kinds[slot]) {
+            desktop_icon_position_t stored;
+            int have = desktop_file_layout_position_get(files, slot, &stored);
+            if (!have || !desktop_icon_position_equal(stored, positions[slot])) {
+                if (desktop_file_layout_position_set(files, slot, positions[slot]) == 0)
+                    files_changed = 1;
+            }
+        } else if (icons.entries[slot]) {
+            desktop_icon_position_t stored;
+            int have = desktop_icon_position_get(&icons, slot, &stored);
+            if (!have || !desktop_icon_position_equal(stored, positions[slot])) {
+                if (desktop_icon_position_set(&icons, slot, positions[slot]) == 0)
+                    icons_changed = 1;
+            }
+        }
+    }
+    if (icons_changed && desktop_icon_layout_valid(&icons) &&
+        desktop_icons_commit(state, &icons) != 0)
+        puts("Desktop icon free-position commit failed");
+    if (files_changed && desktop_file_layout_valid(files) &&
+        desktop_files_commit(state, files) != 0)
+        puts("Desktop file free-position commit failed");
+    free(files);
+}
+
+/* Boot evidence for the persisted free layout (and a stable marker for the
+ * QMP persistence check): one line per visible icon position. */
+static void desktop_icon_positions_report(const compositor_state_t *state) {
+    if (!state) return;
+    unsigned count = 0;
+    for (unsigned slot = 0; slot < DESKTOP_ICON_SLOTS; ++slot) {
+        if (!desktop_icon_slot_occupied(state, slot)) continue;
+        desktop_icon_position_t position;
+        if (!desktop_icon_slot_position(state, slot, &position)) continue;
+        printf("Desktop icon position slot=%u x=%d y=%d\n", slot,
+               position.x, position.y);
+        ++count;
+    }
+    printf("Desktop icon positions resolved count=%u\n", count);
+    fflush(stdout);
 }
 
 static int desktop_icon_open(compositor_state_t *state, unsigned slot) {
@@ -6740,21 +6969,79 @@ static int desktop_icon_remove_at(compositor_state_t *state, unsigned slot) {
     return 0;
 }
 
+/* Resolve a drag's wanted top-left.  Dropping exactly on the legacy grid
+ * cell of a free slot maps back to that slot (keeps the old slot-swap
+ * behaviour and its QMP markers); every other drop stores a free position,
+ * pushed to the nearest free lattice point when it would overlap. */
+static int desktop_icon_drop_target(const compositor_state_t *state,
+                                    unsigned slot,
+                                    desktop_icon_position_t desired,
+                                    desktop_icon_position_t *out,
+                                    unsigned *legacy_slot) {
+    if (!state || !out || slot >= DESKTOP_ICON_SLOTS) return 0;
+    desktop_icon_position_t positions[DESKTOP_ICON_SLOTS];
+    uint8_t occupied[DESKTOP_ICON_SLOTS];
+    desktop_icon_collect_positions(state, positions, occupied);
+    desktop_icon_workarea_t area;
+    desktop_icon_workarea(state, &area);
+    desktop_icon_position_t wanted = desktop_icon_position_place(
+        desired, DESKTOP_ICON_POSITION_SNAP_DEFAULT, area);
+    unsigned migrated = DESKTOP_ICON_SLOTS;
+    if (desktop_icon_position_free(wanted, positions, occupied,
+                                   DESKTOP_ICON_SLOTS, slot)) {
+        for (unsigned target = 0; target < DESKTOP_ICON_SLOTS; ++target) {
+            if (occupied[target]) continue;
+            if (desktop_icon_position_matches_default(wanted, target,
+                    state->screen.width, area)) {
+                migrated = target;
+                break;
+            }
+        }
+    }
+    if (migrated < DESKTOP_ICON_SLOTS) {
+        *out = wanted;
+        *legacy_slot = migrated;
+        return 1;
+    }
+    desktop_icon_position_t resolved;
+    if (!desktop_icon_position_find_free(wanted, positions, occupied,
+            DESKTOP_ICON_SLOTS, slot, area,
+            DESKTOP_ICON_POSITION_SNAP_DEFAULT, &resolved)) {
+        if (!desktop_icon_position_find_free(desired, positions, occupied,
+                DESKTOP_ICON_SLOTS, slot, area,
+                DESKTOP_ICON_POSITION_SNAP_DEFAULT, &resolved))
+            return 0;
+    }
+    *out = resolved;
+    *legacy_slot = slot;
+    return 1;
+}
+
 static void render_desktop_icons(compositor_state_t *state, uint32_t width, uint32_t height) {
     if (!state || !state->desktop_settings_persistence_enabled) return;
     for (unsigned slot = 0; slot < DESKTOP_ICON_SLOTS; ++slot) {
-        uint32_t x, y;
         uint64_t entry = state->desktop_icons.entries[slot];
         unsigned kind = state->desktop_file_kinds[slot];
-        if ((!entry && !kind) || !desktop_icon_cell(state, slot, &x, &y)) continue;
+        if (!entry && !kind) continue;
+        desktop_icon_position_t position;
+        if (!desktop_icon_slot_position(state, slot, &position)) continue;
         int index = entry ? desktop_application_index_for_entry(state, entry) : -1;
         if (entry && index < 0) continue;
+        int dragged = state->desktop_icon_dragging &&
+            state->desktop_icon_pressed == slot + 1U;
+        if (dragged) {
+            position.x = state->desktop_icon_drag_x;
+            position.y = state->desktop_icon_drag_y;
+        }
+        uint32_t x = position.x >= 0 ? (uint32_t)position.x : 0U;
+        uint32_t y = position.y >= 0 ? (uint32_t)position.y : 0U;
+        if (dragged) {
+            dock_fill_round_rect(state, width, height, x + 3U, y + 4U, 80U, 88U, 9U,
+                                 0x55223044U);
+        }
         if (state->desktop_icon_selected == slot + 1U)
             dock_fill_round_rect(state, width, height, x, y, 80U, 88U, 8U,
                 os_desktop_accent_colors(state->desktop_accent).selection);
-        if (state->desktop_icon_dragging && state->desktop_icon_drop == slot + 1U)
-            dock_fill_round_rect(state, width, height, x + 2U, y + 2U, 76U, 84U, 7U,
-                                 0xff42688dU);
         if (kind) {
             os_desktop_file_icon_draw(state->scene_pixels, width, height,
                 kind == DESKTOP_FILE_DIRECTORY, x + 16U, y + 5U, 48U);
@@ -6766,13 +7053,83 @@ static void render_desktop_icons(compositor_state_t *state, uint32_t width, uint
                                  x + 3U, y + 57U, 74U, 0xffedf4fbU);
         }
     }
-    if (state->desktop_icon_dragging && state->desktop_icon_drop) {
-        uint32_t x, y;
-        if (desktop_icon_cell(state, state->desktop_icon_drop - 1U, &x, &y) &&
-            !state->desktop_icons.entries[state->desktop_icon_drop - 1U] &&
-            !state->desktop_file_kinds[state->desktop_icon_drop - 1U])
-            dock_fill_round_rect(state, width, height, x + 3U, y + 3U, 74U, 82U, 8U, 0xff42688dU);
+    /* Drop feedback: outline the snapped, collision-resolved target cell. */
+    if (state->desktop_icon_dragging && state->desktop_icon_pressed) {
+        unsigned slot = state->desktop_icon_pressed - 1U;
+        desktop_icon_position_t desired = {
+            state->desktop_icon_drag_x, state->desktop_icon_drag_y
+        };
+        desktop_icon_position_t target;
+        unsigned legacy;
+        if (desktop_icon_drop_target(state, slot, desired, &target, &legacy)) {
+            dock_fill_round_rect(state, width, height,
+                (uint32_t)target.x + 2U, (uint32_t)target.y + 2U, 76U, 84U, 8U,
+                0x6642688dU);
+        }
     }
+}
+
+static int desktop_icon_finish_drag(compositor_state_t *state, unsigned slot,
+                                    desktop_icon_position_t desired) {
+    if (!state || slot >= DESKTOP_ICON_SLOTS) return 0;
+    desktop_icon_position_t target;
+    unsigned legacy = slot;
+    if (!desktop_icon_drop_target(state, slot, desired, &target, &legacy)) {
+        printf("Desktop shortcut drop rejected slot=%u at=%d,%d\n", slot,
+               state->pointer_x, state->pointer_y);
+        fflush(stdout);
+        return 0;
+    }
+    int is_file = state->desktop_file_kinds[slot] != 0;
+    int moved = 0;
+    if (legacy != slot) {
+        if (state->desktop_icons.entries[legacy] || state->desktop_file_kinds[legacy])
+            return 0;
+        if (is_file) {
+            desktop_file_layout_t next = state->desktop_files;
+            if (desktop_file_layout_move(&next, &state->desktop_icons, slot, legacy) == 0 &&
+                desktop_file_layout_position_set(&next, legacy, target) == 0 &&
+                desktop_files_commit(state, &next) == 0) {
+                uint8_t kind = state->desktop_file_kinds[legacy];
+                state->desktop_file_kinds[legacy] = state->desktop_file_kinds[slot];
+                state->desktop_file_kinds[slot] = kind;
+                moved = 1;
+            }
+        } else {
+            desktop_icon_layout_t next = state->desktop_icons;
+            if (desktop_icon_move(&next, slot, legacy) == 0 &&
+                desktop_icon_position_set(&next, legacy, target) == 0 &&
+                desktop_icons_commit(state, &next) == 0)
+                moved = 1;
+        }
+        if (!moved) {
+            printf("Desktop shortcut move failed slot=%u\n", slot);
+            fflush(stdout);
+            return 0;
+        }
+        state->desktop_icon_selected = legacy + 1U;
+        printf("Desktop shortcut moved %u to %u\n", slot, legacy);
+    } else {
+        if (is_file) {
+            desktop_file_layout_t next = state->desktop_files;
+            moved = desktop_file_layout_position_set(&next, slot, target) == 0 &&
+                    desktop_files_commit(state, &next) == 0;
+        } else {
+            desktop_icon_layout_t next = state->desktop_icons;
+            moved = desktop_icon_position_set(&next, slot, target) == 0 &&
+                    desktop_icons_commit(state, &next) == 0;
+        }
+        if (!moved) {
+            printf("Desktop shortcut move failed slot=%u\n", slot);
+            fflush(stdout);
+            return 0;
+        }
+        state->desktop_icon_selected = slot + 1U;
+        printf("Desktop shortcut moved slot=%u to x=%d y=%d\n", slot,
+               target.x, target.y);
+    }
+    fflush(stdout);
+    return 1;
 }
 
 static int desktop_point_clear(compositor_state_t *state, int32_t x, int32_t y) {
@@ -6794,45 +7151,26 @@ static int desktop_point_clear(compositor_state_t *state, int32_t x, int32_t y) 
 static int desktop_icon_pointer_button(compositor_state_t *state, int pressed,
                                        uint32_t button_bit) {
     if (!state || !button_bit) return 0;
+    /* A desktop file icon drag has become a real data-device drag; the drag
+     * branch owns its release so the source receives a drop/cancel. */
+    if (state->drag_active && state->desktop_icon_drag_wayland) return 0;
     if (!pressed && state->desktop_icon_pressed) {
         unsigned slot = state->desktop_icon_pressed - 1U;
         int dragging = state->desktop_icon_dragging;
-        unsigned drop = state->desktop_icon_drop;
         state->desktop_icon_pressed = state->desktop_icon_dragging = 0;
         state->desktop_icon_drop = 0;
         state->pointer_buttons_down &= ~button_bit;
         if (dragging) {
-            if (drop && drop != slot + 1U) {
-                unsigned target = drop - 1U;
-                int moved = 0;
-                if (state->desktop_file_kinds[slot] && !state->desktop_icons.entries[target]) {
-                    desktop_file_layout_t *next = malloc(sizeof(*next));
-                    if (next) {
-                        *next = state->desktop_files;
-                        if (desktop_file_layout_move(next, &state->desktop_icons, slot, target) == 0 &&
-                            desktop_files_commit(state, next) == 0) {
-                            uint8_t kind = state->desktop_file_kinds[target];
-                            state->desktop_file_kinds[target] = state->desktop_file_kinds[slot];
-                            state->desktop_file_kinds[slot] = kind;
-                            moved = 1;
-                        }
-                        free(next);
-                    }
-                } else if (state->desktop_icons.entries[slot] && !state->desktop_file_kinds[target]) {
-                    desktop_icon_layout_t next = state->desktop_icons;
-                    moved = desktop_icon_move(&next, slot, target) == 0 &&
-                            desktop_icons_commit(state, &next) == 0;
-                }
-                if (moved) {
-                    state->desktop_icon_selected = drop;
-                    printf("Desktop shortcut moved %u to %u\n", slot, drop - 1U);
-                    fflush(stdout);
-                }
-            }
-            if (!drop) {
-                printf("Desktop shortcut drop outside grid at=%d,%d\n",
+            if (slot < DESKTOP_ICON_SLOTS && !state->desktop_icon_drag_wayland &&
+                !desktop_point_clear(state, state->pointer_x, state->pointer_y)) {
+                printf("Desktop shortcut drop outside desktop at=%d,%d\n",
                        state->pointer_x, state->pointer_y);
                 fflush(stdout);
+            } else if (slot < DESKTOP_ICON_SLOTS) {
+                desktop_icon_position_t desired = {
+                    state->desktop_icon_drag_x, state->desktop_icon_drag_y
+                };
+                (void)desktop_icon_finish_drag(state, slot, desired);
             }
             state->desktop_icon_last = 0;
         } else if (desktop_icon_slot_at(state, state->pointer_x, state->pointer_y) == (int)slot &&
@@ -6866,6 +7204,20 @@ static int desktop_icon_pointer_button(compositor_state_t *state, int pressed,
     state->desktop_icon_selected = state->desktop_icon_pressed = (unsigned)slot + 1U;
     state->desktop_icon_press_x = state->pointer_x;
     state->desktop_icon_press_y = state->pointer_y;
+    desktop_icon_position_t position;
+    if (desktop_icon_slot_position(state, (unsigned)slot, &position)) {
+        state->desktop_icon_grab_x = state->pointer_x - position.x;
+        state->desktop_icon_grab_y = state->pointer_y - position.y;
+        state->desktop_icon_drag_x = position.x;
+        state->desktop_icon_drag_y = position.y;
+    } else {
+        state->desktop_icon_grab_x = 0;
+        state->desktop_icon_grab_y = 0;
+        state->desktop_icon_drag_x = state->pointer_x;
+        state->desktop_icon_drag_y = state->pointer_y;
+    }
+    state->desktop_icon_drag_wayland = 0;
+    state->desktop_icon_drag_slot = (unsigned)slot;
     state->pointer_buttons_down |= button_bit;
     keyboard_focus_set(state, NULL);
     printf("Desktop shortcut selected slot=%u at=%d,%d\n",
@@ -6877,17 +7229,33 @@ static int desktop_icon_pointer_button(compositor_state_t *state, int pressed,
 
 static int desktop_icon_pointer_motion(compositor_state_t *state) {
     if (!state || !state->desktop_icon_pressed) return 0;
+    if (state->drag_active && state->desktop_icon_drag_wayland) return 0;
     int64_t dx = (int64_t)state->pointer_x - state->desktop_icon_press_x;
     int64_t dy = (int64_t)state->pointer_y - state->desktop_icon_press_y;
     int was_dragging = state->desktop_icon_dragging;
-    unsigned old_drop = state->desktop_icon_drop;
     if (dx < -5 || dx > 5 || dy < -5 || dy > 5) state->desktop_icon_dragging = 1;
     if (state->desktop_icon_dragging) {
-        int slot = desktop_point_clear(state, state->pointer_x, state->pointer_y)
-            ? desktop_icon_slot_at(state, state->pointer_x, state->pointer_y) : -1;
-        state->desktop_icon_drop = slot < 0 ? 0U : (unsigned)slot + 1U;
+        unsigned slot = state->desktop_icon_pressed - 1U;
+        if (!state->desktop_icon_drag_wayland &&
+            state->desktop_file_kinds[slot] &&
+            desktop_icon_begin_wayland_drag(state)) {
+            /* The data-device drag now owns pointer motion. */
+            render_scene(state);
+            return 1;
+        }
+        if (!state->desktop_icon_drag_wayland) {
+            desktop_icon_workarea_t area;
+            desktop_icon_workarea(state, &area);
+            desktop_icon_position_t position = {
+                state->pointer_x - state->desktop_icon_grab_x,
+                state->pointer_y - state->desktop_icon_grab_y
+            };
+            position = desktop_icon_position_clamp(position, area);
+            state->desktop_icon_drag_x = position.x;
+            state->desktop_icon_drag_y = position.y;
+        }
     }
-    if (was_dragging != state->desktop_icon_dragging || old_drop != state->desktop_icon_drop)
+    if (was_dragging != state->desktop_icon_dragging)
         render_scene(state);
     else render_pointer_update(state);
     return 1;
@@ -6932,40 +7300,165 @@ static int desktop_icon_key(compositor_state_t *state, uint32_t code, uint32_t v
     return 1;
 }
 
+/* "Arrange desktop icons": restore the deterministic legacy grid for every
+ * file and shortcut, clearing all free-position overrides. */
+static void desktop_icon_arrange(compositor_state_t *state) {
+    if (!state || !state->desktop_settings_persistence_enabled ||
+        !state->screen.width || !state->screen.height) return;
+    desktop_icon_workarea_t area;
+    desktop_icon_workarea(state, &area);
+    desktop_icon_layout_t icons = state->desktop_icons;
+    desktop_file_layout_t *files = calloc(1, sizeof(*files));
+    if (!files) return;
+    *files = state->desktop_files;
+    int icons_changed = 0, files_changed = 0;
+    unsigned count = 0;
+    for (unsigned slot = 0; slot < DESKTOP_ICON_SLOTS; ++slot) {
+        if (!desktop_icon_slot_occupied(state, slot)) continue;
+        desktop_icon_position_t position;
+        if (!desktop_icon_position_default(slot, state->screen.width, area,
+                                           &position)) continue;
+        if (state->desktop_file_kinds[slot]) {
+            if (desktop_file_layout_position_set(files, slot, position) == 0) {
+                files_changed = 1;
+                ++count;
+            }
+        } else if (icons.entries[slot]) {
+            if (desktop_icon_position_set(&icons, slot, position) == 0) {
+                icons_changed = 1;
+                ++count;
+            }
+        }
+    }
+    if (icons_changed && desktop_icons_commit(state, &icons) != 0)
+        puts("Desktop icon arrange commit failed");
+    if (files_changed && desktop_files_commit(state, files) != 0)
+        puts("Desktop file arrange commit failed");
+    free(files);
+    state->desktop_icon_selected = 0;
+    state->desktop_icon_last = 0;
+    printf("Desktop icons arranged count=%u\n", count);
+    fflush(stdout);
+    render_scene(state);
+}
+
 static void desktop_context_activate(compositor_state_t *state, int row) {
     if (!state) return;
     unsigned icon = state->desktop_context_icon;
+    os_menu_item_t items[OS_MENU_MAX_ITEMS];
+    unsigned count = desktop_context_menu_build(state, items, OS_MENU_MAX_ITEMS);
+    if (row < 0 || (unsigned)row >= count || !icon) {
+        /* Background menus have no icon; the range check still applies. */
+        if (row < 0 || (unsigned)row >= count) {
+            state->desktop_context_open = 0;
+            state->desktop_context_hover = -1;
+            state->desktop_context_icon = 0;
+            render_scene(state);
+            return;
+        }
+    }
+    uint16_t action = items[row].action;
+    int enabled = (items[row].flags & OS_MENU_ITEM_ENABLED) != 0;
     state->desktop_context_open = 0;
     state->desktop_context_hover = -1;
     state->desktop_context_icon = 0;
-    if (icon) {
-        if (state->desktop_file_kinds[icon - 1U]) {
-            unsigned action = row == 0 ? DESKTOP_FILE_OPEN :
-                              row == 1 ? DESKTOP_FILE_SELECT : DESKTOP_FILE_TRASH;
-            (void)desktop_file_launch(state, icon - 1U, action);
-        } else if (row == 0) (void)desktop_icon_open(state, icon - 1U);
-        else if (row == 1) (void)desktop_icon_remove_at(state, icon - 1U);
+    if (!enabled) {
+        printf("Desktop context action disabled action=%u\n", action);
+        fflush(stdout);
         render_scene(state);
         return;
     }
-    if (row == 1 || row == 2) {
-        uint64_t entry = row == 1 ? OS_APP_ENTRY_SETTINGS : OS_APP_ENTRY_FILE_MANAGER;
-        int index = desktop_application_index_for_entry(state, entry);
-        if (index >= 0) (void)dock_application_launch(state, (uint32_t)index);
+    if (icon) {
+        unsigned slot = icon - 1U;
+        if (state->desktop_file_kinds[slot]) {
+            unsigned file_action = 0;
+            switch (action) {
+            case OS_MENU_ACTION_OPEN: file_action = DESKTOP_FILE_OPEN; break;
+            case OS_MENU_ACTION_SHOW_IN_FILE_MANAGER:
+                file_action = DESKTOP_FILE_SELECT; break;
+            case OS_MENU_ACTION_MOVE_TO_TRASH:
+                file_action = DESKTOP_FILE_TRASH; break;
+            case OS_MENU_ACTION_CUT: file_action = DESKTOP_FILE_CUT; break;
+            case OS_MENU_ACTION_COPY: file_action = DESKTOP_FILE_COPY; break;
+            case OS_MENU_ACTION_RENAME: file_action = DESKTOP_FILE_RENAME; break;
+            case OS_MENU_ACTION_PROPERTIES:
+                file_action = DESKTOP_FILE_PROPERTIES; break;
+            case OS_MENU_ACTION_PASTE: {
+                char paste_directory[OS_FILE_DRAG_PATH_MAX];
+                const char *destination = NULL;
+                if (state->desktop_file_kinds[slot] ==
+                        DESKTOP_FILE_DIRECTORY &&
+                    desktop_file_name_valid(state->desktop_files.names[slot])) {
+                    const char *root = desktop_file_root(desktop_file_volume());
+                    if (root &&
+                        snprintf(paste_directory, sizeof(paste_directory),
+                                 "%s/%s", root,
+                                 state->desktop_files.names[slot]) > 0)
+                        destination = paste_directory;
+                }
+                (void)desktop_paste_selection(state, destination);
+                break;
+            }
+            default: break;
+            }
+            if (file_action)
+                (void)desktop_file_launch(state, slot, file_action);
+        } else if (action == OS_MENU_ACTION_OPEN) {
+            (void)desktop_icon_open(state, slot);
+        } else if (action == OS_MENU_ACTION_REMOVE_SHORTCUT) {
+            (void)desktop_icon_remove_at(state, slot);
+        } else if (action == OS_MENU_ACTION_PIN_TO_DOCK ||
+                   action == OS_MENU_ACTION_UNPIN_FROM_DOCK) {
+            uint64_t entry = state->desktop_icons.entries[slot];
+            int index = desktop_application_index_for_entry(state, entry);
+            if (index >= 0 && desktop_dock_pin_toggle(state, (uint32_t)index) == 0)
+                printf("Desktop shortcut dock pin toggled entry=%llu\n",
+                       (unsigned long long)entry);
+            fflush(stdout);
+        }
+        render_scene(state);
+        return;
     }
-    if (row == 0) {
+    switch (action) {
+    case OS_MENU_ACTION_REFRESH:
         puts("Desktop context refreshed");
         fflush(stdout);
+        break;
+    case OS_MENU_ACTION_SYSTEM_SETTINGS:
+    case OS_MENU_ACTION_FILE_MANAGER:
+    case OS_MENU_ACTION_OPEN_TERMINAL: {
+        uint64_t entry = action == OS_MENU_ACTION_SYSTEM_SETTINGS
+            ? OS_APP_ENTRY_SETTINGS
+            : action == OS_MENU_ACTION_OPEN_TERMINAL
+                ? OS_APP_ENTRY_TERMINAL : OS_APP_ENTRY_FILE_MANAGER;
+        int index = desktop_application_index_for_entry(state, entry);
+        if (index >= 0) (void)dock_application_launch(state, (uint32_t)index);
+        break;
     }
-    if (row == 3) {
+    case OS_MENU_ACTION_ADD_SHORTCUT:
         dock_launcher_open(state);
         state->desktop_icon_picker = 1;
         puts("Desktop shortcut picker opened");
         fflush(stdout);
+        break;
+    case OS_MENU_ACTION_OPEN_DESKTOP_FOLDER:
+        (void)desktop_file_launch(state, 0, DESKTOP_FILE_OPEN_ROOT);
+        break;
+    case OS_MENU_ACTION_NEW_FOLDER:
+        (void)desktop_file_launch(state, 0, DESKTOP_FILE_NEW_FOLDER);
+        break;
+    case OS_MENU_ACTION_NEW_TEXT_DOCUMENT:
+        (void)desktop_file_launch(state, 0, DESKTOP_FILE_NEW_FILE);
+        break;
+    case OS_MENU_ACTION_ARRANGE_ICONS:
+        desktop_icon_arrange(state);
+        break;
+    case OS_MENU_ACTION_PASTE:
+        (void)desktop_paste_selection(state, NULL);
+        break;
+    default:
+        break;
     }
-    if (row == 4 || row == 5)
-        (void)desktop_file_launch(state, 0, row == 4 ? DESKTOP_FILE_OPEN_ROOT :
-                                                       DESKTOP_FILE_NEW_FOLDER);
     render_scene(state);
 }
 
@@ -6985,8 +7478,11 @@ static int dock_launcher_launch(compositor_state_t *state, uint32_t index) {
             ++slot;
         if (slot == DESKTOP_ICON_SLOTS) return -1;
         next.entries[slot] = entry;
+        next.pos_x[slot] = DESKTOP_ICON_POSITION_UNSET;
+        next.pos_y[slot] = DESKTOP_ICON_POSITION_UNSET;
         if (desktop_icon_seal(&next) != 0 || desktop_icons_commit(state, &next) != 0)
             return -1;
+        desktop_icon_positions_resolve_state(state);
         printf("Desktop shortcut added entry=%llu\n", (unsigned long long)entry);
         fflush(stdout);
         return 0;
@@ -8523,6 +9019,7 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
             state->screen.height = target_height;
             state->screen.pitch_bytes =
                 (uint64_t)target_width * sizeof(uint32_t);
+            desktop_icon_positions_resolve_state(state);
             free(old_scene);
             if (old_present != state->firmware_fallback_pixels)
                 free(old_present);
@@ -9032,6 +9529,7 @@ static void compositor_gpu_output_refresh(compositor_state_t *state) {
         state->screen.pitch_bytes = (uint64_t)width * sizeof(uint32_t);
         state->buffer_width = width < WL_DEMO_MAX_WIDTH ? width : WL_DEMO_MAX_WIDTH;
         state->buffer_height = height < WL_DEMO_MAX_HEIGHT ? height : WL_DEMO_MAX_HEIGHT;
+        desktop_icon_positions_resolve_state(state);
         free(old_scene);
         if (old_present != state->firmware_fallback_pixels) free(old_present);
     }
@@ -9144,6 +9642,7 @@ static int compositor_display_mode_apply(compositor_state_t *state,
         ? mode.width : WL_DEMO_MAX_WIDTH;
     state->buffer_height = mode.height < WL_DEMO_MAX_HEIGHT
         ? mode.height : WL_DEMO_MAX_HEIGHT;
+    desktop_icon_positions_resolve_state(state);
     state->gpu_output_generation = os_gpu_output_v2_output_generation(new_ref);
     state->gpu_output_mode_index = active_index;
     state->gpu_output_mode_refresh_millihz = mode.refresh_millihz;
@@ -9463,11 +9962,104 @@ static void session_lock_draw_text(compositor_state_t *state, uint32_t width,
     }
 }
 
+/* Recovery menu shown before sign-in after repeated unfinished boots or a
+ * failed update verification.  It is compositor-owned like the lock screen. */
+static void system_recovery_render(compositor_state_t *state, uint32_t width,
+                                   uint32_t height) {
+    static const char *const options[] = {
+        "Continue to desktop",
+        "Start safe mode",
+        "Roll back update",
+        "Power off",
+        "Restart",
+    };
+    const uint32_t option_count =
+        (uint32_t)(sizeof(options) / sizeof(options[0]));
+    dock_fill_rect(state, width, height, 0, 0, width, height, 0xff142b48U);
+    if (width < 100U || height < 80U) return;
+    uint32_t panel_width = width > 560U ? 560U : width - 16U;
+    uint32_t panel_height = height > 224U ? 224U : height - 8U;
+    uint32_t x = (width - panel_width) / 2U;
+    uint32_t y = (height - panel_height) / 2U;
+    uint32_t scale = panel_width >= 400U && panel_height >= 180U ? 2U : 1U;
+    dock_fill_rect(state, width, height, x, y, panel_width, panel_height,
+                   0xff46617eU);
+    dock_fill_rect(state, width, height, x + 1U, y + 1U, panel_width - 2U,
+                   panel_height - 2U, 0xff203954U);
+    uint32_t left = x + 12U, right = x + panel_width - 12U;
+    uint32_t line = 10U * scale;
+    session_lock_draw_text(state, width, height, left, y + 10U, right,
+                           "Recovery", scale, 0xfff1f6ffU);
+    const char *detail = "Previous boot did not finish";
+    if (state->system_boot_known &&
+        (state->system_boot.flags &
+         OS_SYSTEM_BOOT_FLAG_UPDATE_ROLLBACK_PENDING))
+        detail = "Update did not finish starting";
+    else if (state->system_boot_known &&
+             state->system_boot.update_state == OS_SYSTEM_UPDATE_ROLLED_BACK)
+        detail = "Update rolled back";
+    session_lock_draw_text(state, width, height, left, y + 12U + line,
+                           right, detail, scale, 0xffb8cee7U);
+    uint32_t row_y = y + 14U + 2U * line;
+    uint32_t row_height = 12U * scale;
+    for (uint32_t i = 0; i < option_count &&
+         row_y + row_height <= y + panel_height; ++i) {
+        uint8_t selected = i == state->system_recovery_selected;
+        if (selected)
+            dock_fill_rect(state, width, height, left - 4U, row_y - 2U,
+                           right - left + 8U, row_height, 0xff2b7bd6U);
+        session_lock_draw_text(state, width, height, left, row_y + 2U, right,
+                               options[i], scale,
+                               selected ? 0xffffffffU : 0xffd6e4f5U);
+        row_y += row_height + 2U * scale;
+    }
+}
+
+/* Sign-in screen power menu.  Escape on the password prompt opens it; it
+ * offers only session-local actions that need no password. */
+static void session_lock_power_menu_render(compositor_state_t *state,
+                                           uint32_t width, uint32_t height) {
+    static const char *const options[] = {
+        "Back to sign in",
+        "Restart",
+        "Power off",
+    };
+    const uint32_t option_count = (uint32_t)(sizeof(options) / sizeof(options[0]));
+    uint32_t panel_width = width > 360U ? 360U : width - 16U;
+    uint32_t panel_height = 112U;
+    if (panel_height > height) panel_height = height;
+    uint32_t x = (width - panel_width) / 2U;
+    uint32_t y = (height - panel_height) / 2U;
+    uint32_t scale = panel_width >= 300U ? 2U : 1U;
+    dock_fill_rect(state, width, height, x, y, panel_width, panel_height,
+                   0xff46617eU);
+    dock_fill_rect(state, width, height, x + 1U, y + 1U, panel_width - 2U,
+                   panel_height - 2U, 0xff203954U);
+    uint32_t left = x + 10U, right = x + panel_width - 10U;
+    uint32_t row_y = y + 10U;
+    uint32_t row_height = 12U * scale;
+    for (uint32_t i = 0; i < option_count && row_y + row_height <= y + panel_height;
+         ++i) {
+        uint8_t selected = i == state->session_lock_power_selected;
+        if (selected)
+            dock_fill_rect(state, width, height, left - 4U, row_y - 2U,
+                           right - left + 8U, row_height, 0xff2b7bd6U);
+        session_lock_draw_text(state, width, height, left, row_y + 2U, right,
+                               options[i], scale,
+                               selected ? 0xffffffffU : 0xffd6e4f5U);
+        row_y += row_height + 2U * scale;
+    }
+}
+
 /* The lock screen uses only compositor-owned pixels. No client surface,
  * notification, cursor image or screenshot overlay is included. */
 static void session_lock_render(compositor_state_t *state, uint32_t width,
                                 uint32_t height) {
     const session_lock_t *lock = &state->session_lock;
+    if (state->system_recovery_active) {
+        system_recovery_render(state, width, height);
+        return;
+    }
     dock_fill_rect(state, width, height, 0, 0, width, height, 0xff142b48U);
     if (width < 100U || height < 80U) return;
     uint32_t panel_width = width > 560U ? 560U : width - 16U;
@@ -9480,9 +10072,16 @@ static void session_lock_render(compositor_state_t *state, uint32_t width,
                    panel_height - 2U, 0xff203954U);
     uint32_t left = x + 12U, right = x + panel_width - 12U;
     uint32_t line = 10U * scale;
-    const char *title = lock->mode == SESSION_LOCK_ERROR ? "Session storage error" :
+    const char *title = lock->mode == SESSION_LOCK_ERROR
+            ? (state->account_signin_blocked
+                   ? ((state->account.flags & OS_USER_ACCOUNT_FLAG_DISABLED)
+                          ? "Account disabled" : "Account locked")
+                   : "Session storage error") :
         lock->mode == SESSION_LOCK_VERIFY_PASSWORD ? "Enter current password" :
         lock->changing && lock->mode == SESSION_LOCK_SET_PASSWORD ? "Enter new password" :
+        lock->mode == SESSION_LOCK_LOCKED && state->account_known &&
+            state->account.display_name[0]
+            ? state->account.display_name :
         lock->mode == SESSION_LOCK_LOCKED ? "Session locked" :
         lock->mode == SESSION_LOCK_CONFIRM_PASSWORD ? "Confirm session password" :
         "Set session password";
@@ -9499,7 +10098,11 @@ static void session_lock_render(compositor_state_t *state, uint32_t width,
         dock_fill_rect(state, width, height, left + 4U + i * step,
                        field_y + 4U * scale, dot, dot, 0xffe6f0ffU);
     const char *message = lock->mode == SESSION_LOCK_ERROR
-        ? "Session locked - storage recovery required" : "Enter to continue";
+        ? (state->account_signin_blocked
+               ? "Sign in is blocked for this account"
+               : "Session locked - storage recovery required")
+        : lock->mode == SESSION_LOCK_LOCKED ? "Enter your password"
+        : "Enter to continue";
     switch (lock->message) {
     case SESSION_LOCK_MESSAGE_TOO_SHORT: message = "Use at least 8 characters"; break;
     case SESSION_LOCK_MESSAGE_MISMATCH: message = "Passwords did not match"; break;
@@ -9521,6 +10124,8 @@ static void session_lock_render(compositor_state_t *state, uint32_t width,
                 field_y + field_height + 6U + 2U * line, right,
                 "Password lasts until restart", scale, 0xffb8cee7U);
     }
+    if (state->session_lock_power_menu)
+        session_lock_power_menu_render(state, width, height);
 }
 
 static void render_scene(compositor_state_t *state) {
@@ -9584,6 +10189,7 @@ static void render_scene(compositor_state_t *state) {
     render_window_menu(state, width, height);
     render_dock_launcher(state, width, height);
     render_dock_group(state, width, height);
+    render_dock_menu(state, width, height);
     render_snap_assist(state, width, height);
     render_task_switcher(state, width, height);
     render_keyboard_interaction_hint(state, width, height);
@@ -15590,11 +16196,15 @@ static int input_method_keyboard_grab_send_keymap(
     } else if (locale < OS_DESKTOP_LANGUAGE_COUNT) {
         engine = g_os_desktop_languages[locale].ime_engine;
     }
-    char marker[128];
+    char marker[256];
     int marker_length = snprintf(marker, sizeof(marker),
-        "// OS_INPUT_LANGUAGE generation=%llu locale=%u layout=%u engine=%u\n",
+        "// OS_INPUT_LANGUAGE generation=%llu locale=%u layout=%u engine=%u\n"
+        "// OS_IME_PREFERENCES generation=%llu page=%u flags=%u cleargen=%u\n",
         (unsigned long long)state->input_language_generation,
-        (unsigned)locale, state->keyboard_layout, engine);
+        (unsigned)locale, state->keyboard_layout, engine,
+        (unsigned long long)state->ime_prefs_generation,
+        (unsigned)state->ime_page_size, state->ime_prefs_flags,
+        state->ime_userdict_clear_generation);
     if (marker_length <= 0 || (size_t)marker_length >= sizeof(marker))
         return -1;
     size_t total_size = keymap_size + (size_t)marker_length;
@@ -15845,8 +16455,10 @@ static void data_source_maybe_free(data_source_state_t *source) {
     if (source && !source->resource && !source->offer_refs &&
         source->compositor->selection_source != source &&
         source->compositor->primary_selection_source != source &&
-        source->compositor->drag_source != source)
+        source->compositor->drag_source != source) {
+        if (source->internal_owned) free(source->internal_payload);
         free(source);
+    }
 }
 
 static void data_source_send_cancelled(data_source_state_t *source) {
@@ -15920,6 +16532,14 @@ static void data_drag_cancel(compositor_state_t *state, int notify_source) {
     state->drag_active = 0;
     state->drag_dropped = 0;
     state->drag_button = 0;
+    if (source && source->internal_owned) data_source_maybe_free(source);
+    if (state->desktop_icon_drag_wayland) {
+        state->desktop_icon_drag_wayland = 0;
+        state->desktop_icon_pressed = 0;
+        state->desktop_icon_dragging = 0;
+        state->desktop_icon_drop = 0;
+        state->desktop_icon_drag_slot = 0;
+    }
     render_scene(state);
 }
 
@@ -16259,6 +16879,23 @@ static void data_offer_accept(struct wl_client *client,
     (void)client;
 }
 
+static void data_offer_receive_write(int fd, const char *data, size_t length) {
+    size_t offset = 0;
+    uint64_t deadline = compositor_monotonic_milliseconds() + 500U;
+    while (offset < length && compositor_monotonic_milliseconds() < deadline) {
+        struct pollfd out = { .fd = fd, .events = POLLOUT };
+        int ready = poll(&out, 1, 50);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0 || (out.revents & (POLLERR | POLLHUP | POLLNVAL))) break;
+        if (!ready || !(out.revents & POLLOUT)) continue;
+        ssize_t written = write(fd, data + offset, length - offset);
+        if (written > 0) offset += (size_t)written;
+        else if (written < 0 && (errno == EINTR || errno == EAGAIN ||
+                                 errno == EWOULDBLOCK)) continue;
+        else break;
+    }
+}
+
 static void data_offer_receive(struct wl_client *client,
                                struct wl_resource *resource,
                                const char *mime_type, int32_t fd) {
@@ -16290,11 +16927,20 @@ static void data_offer_receive(struct wl_client *client,
             valid_offer = valid_offer && focused_client == client &&
                 wl_resource_get_client(source->resource) != client;
     }
-    if (!source->resource || !valid_offer ||
-        data_source_mime_index(source, mime_type) < 0) {
+    if ((!source->resource && !(source->internal_owned && offer->is_drag)) ||
+        !valid_offer || data_source_mime_index(source, mime_type) < 0) {
         close(fd);
         data_offer_post_invalid(resource, offer,
                                 "data offer is no longer available");
+        return;
+    }
+    if (source->internal_owned && offer->is_drag) {
+        /* A desktop-originated drag has no client source to ask.  The
+         * compositor writes the same file:/// uri-list a client would. */
+        if (source->internal_payload && source->internal_length)
+            data_offer_receive_write(fd, source->internal_payload,
+                                     source->internal_length);
+        close(fd);
         return;
     }
     if (offer->protocol_kind == WL_DEMO_DATA_PROTOCOL_PRIMARY)
@@ -18283,17 +18929,53 @@ static const char *desktop_icons_path(unsigned slot) {
     return slot ? "/data/system/.desktop-icons-v1b" : "/data/system/.desktop-icons-v1a";
 }
 
+static const char *desktop_icons_fallback_path(unsigned slot) {
+    return slot ? "/ext/system/.desktop-icons-v1b"
+                : "/ext/system/.desktop-icons-v1a";
+}
+
+static int desktop_data_system_available(void) {
+    struct stat info;
+    return stat("/data/system", &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+static int desktop_icon_storage_available(void) {
+    struct stat info;
+    return desktop_data_system_available() ||
+           (stat("/ext/system", &info) == 0 && S_ISDIR(info.st_mode));
+}
+
 static int desktop_icons_read(unsigned slot, desktop_icon_layout_t *layout) {
-    int fd = open(desktop_icons_path(slot), O_RDONLY | O_CLOEXEC);
+    const char *path = desktop_settings_read_path(desktop_icons_path(slot),
+                                                   desktop_icons_fallback_path(slot));
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
-    int valid = keyboard_settings_read_exact(fd, layout, sizeof(*layout)) == 0 &&
-        keyboard_settings_file_has_exact_size(fd) == 0 && desktop_icon_layout_valid(layout);
+    struct stat info;
+    int result = -1;
+    if (fstat(fd, &info) == 0 && info.st_size == (off_t)sizeof(*layout)) {
+        result = keyboard_settings_read_exact(fd, layout, sizeof(*layout)) == 0 &&
+            desktop_icon_layout_valid(layout) ? 1 : -1;
+    } else if (fstat(fd, &info) == 0 &&
+               info.st_size == (off_t)sizeof(desktop_icon_layout_v1_t)) {
+        desktop_icon_layout_v1_t *legacy = calloc(1, sizeof(*legacy));
+        if (legacy) {
+            desktop_icon_layout_t migrated;
+            if (keyboard_settings_read_exact(fd, legacy, sizeof(*legacy)) == 0 &&
+                desktop_icon_layout_migrate_v1(legacy, &migrated) == 0) {
+                *layout = migrated;
+                result = 1;
+            }
+            free(legacy);
+        }
+    }
     (void)close(fd);
-    return valid ? 1 : -1;
+    return result;
 }
 
 static int desktop_icons_write(unsigned slot, const desktop_icon_layout_t *layout) {
-    int fd = open(desktop_icons_path(slot), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    const char *path = desktop_settings_storage_path(desktop_icons_path(slot),
+                                                      desktop_icons_fallback_path(slot));
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
     size_t offset = 0;
     while (offset < sizeof(*layout)) {
@@ -18308,7 +18990,7 @@ static int desktop_icons_write(unsigned slot, const desktop_icon_layout_t *layou
 }
 
 static int desktop_icons_load(compositor_state_t *state) {
-    if (!state || desktop_notification_volume() != 1) return 0;
+    if (!state || !desktop_icon_storage_available()) return 0;
     desktop_icon_layout_t slots[2];
     int valid[2] = {desktop_icons_read(0, &slots[0]), desktop_icons_read(1, &slots[1])};
     if (valid[0] != 1 && valid[1] != 1) return valid[0] < 0 || valid[1] < 0 ? -1 : 0;
@@ -18321,9 +19003,7 @@ static int desktop_icons_load(compositor_state_t *state) {
 
 static int desktop_icons_commit(compositor_state_t *state, const desktop_icon_layout_t *next) {
     if (!state || !desktop_icon_layout_valid(next)) return -1;
-    int volume = desktop_notification_volume();
-    if (volume < 0) return -1;
-    if (volume > 0) {
+    if (desktop_icon_storage_available()) {
         unsigned slot = state->desktop_icons_slot ^ 1U;
         if (desktop_icons_write(slot, next) != 0) return -1;
         state->desktop_icons_slot = slot;
@@ -18344,17 +19024,42 @@ static const char *desktop_files_path(unsigned slot) {
     return slot ? "/data/system/.desktop-files-v1b" : "/data/system/.desktop-files-v1a";
 }
 
+static const char *desktop_files_fallback_path(unsigned slot) {
+    return slot ? "/ext/system/.desktop-files-v1b"
+                : "/ext/system/.desktop-files-v1a";
+}
+
 static int desktop_files_read(unsigned slot, desktop_file_layout_t *layout) {
-    int fd = open(desktop_files_path(slot), O_RDONLY | O_CLOEXEC);
+    const char *path = desktop_settings_read_path(desktop_files_path(slot),
+                                                   desktop_files_fallback_path(slot));
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
-    int valid = keyboard_settings_read_exact(fd, layout, sizeof(*layout)) == 0 &&
-        keyboard_settings_file_has_exact_size(fd) == 0 && desktop_file_layout_valid(layout);
+    struct stat info;
+    int result = -1;
+    if (fstat(fd, &info) == 0 && info.st_size == (off_t)sizeof(*layout)) {
+        result = keyboard_settings_read_exact(fd, layout, sizeof(*layout)) == 0 &&
+            desktop_file_layout_valid(layout) ? 1 : -1;
+    } else if (fstat(fd, &info) == 0 &&
+               info.st_size == (off_t)sizeof(desktop_file_layout_v1_t)) {
+        desktop_file_layout_v1_t *legacy = calloc(1, sizeof(*legacy));
+        if (legacy) {
+            desktop_file_layout_t migrated;
+            if (keyboard_settings_read_exact(fd, legacy, sizeof(*legacy)) == 0 &&
+                desktop_file_layout_migrate_v1(legacy, &migrated) == 0) {
+                *layout = migrated;
+                result = 1;
+            }
+            free(legacy);
+        }
+    }
     (void)close(fd);
-    return valid ? 1 : -1;
+    return result;
 }
 
 static int desktop_files_write(unsigned slot, const desktop_file_layout_t *layout) {
-    int fd = open(desktop_files_path(slot), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    const char *path = desktop_settings_storage_path(desktop_files_path(slot),
+                                                      desktop_files_fallback_path(slot));
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
     size_t offset = 0;
     while (offset < sizeof(*layout)) {
@@ -18369,7 +19074,7 @@ static int desktop_files_write(unsigned slot, const desktop_file_layout_t *layou
 }
 
 static int desktop_files_load(compositor_state_t *state) {
-    if (!state || desktop_notification_volume() != 1) return 0;
+    if (!state || !desktop_icon_storage_available()) return 0;
     desktop_file_layout_t *slots = calloc(2U, sizeof(*slots));
     if (!slots) return -1;
     int valid[2] = {desktop_files_read(0, &slots[0]), desktop_files_read(1, &slots[1])};
@@ -18387,14 +19092,12 @@ static int desktop_files_load(compositor_state_t *state) {
 
 static int desktop_files_commit(compositor_state_t *state, const desktop_file_layout_t *next) {
     if (!state || !desktop_file_layout_valid(next)) return -1;
-    if (state->desktop_files_volume == DESKTOP_FILE_VOLUME_DATA) {
-        int volume = desktop_notification_volume();
-        if (volume < 0) return -1;
-        if (volume > 0) {
-            unsigned slot = state->desktop_files_slot ^ 1U;
-            if (desktop_files_write(slot, next) != 0) return -1;
-            state->desktop_files_slot = slot;
-        }
+    if ((state->desktop_files_volume == DESKTOP_FILE_VOLUME_DATA ||
+         !desktop_data_system_available()) &&
+        desktop_icon_storage_available()) {
+        unsigned slot = state->desktop_files_slot ^ 1U;
+        if (desktop_files_write(slot, next) != 0) return -1;
+        state->desktop_files_slot = slot;
     }
     state->desktop_files = *next;
     return 0;
@@ -18496,6 +19199,7 @@ static int desktop_files_refresh(compositor_state_t *state, int force) {
     memcpy(state->desktop_file_kinds, kinds, sizeof(kinds));
     if (old_volume != volume) changed = 1;
     if (changed) {
+        desktop_icon_positions_resolve_state(state);
         printf("Desktop files refreshed volume=%u count=%u\n", volume, scan->count);
         fflush(stdout);
     }
@@ -19655,6 +20359,149 @@ static int desktop_settings_config_load(compositor_state_t *state) {
 }
 
 /* ------------------------------------------------------ input language */
+
+/* The input-method service has a narrowly scoped VFS (see the immutable
+ * launch policy in os_app_catalog.h).  Prepare its dictionary/user-data
+ * directory before it is launched.  mkdir failure is harmless when the
+ * directory already exists or the selected storage is read-only. */
+static void desktop_input_language_prepare_directories(void) {
+    (void)mkdir("/data/system/ime", 0755);
+    (void)mkdir("/ext/system/ime", 0755);
+}
+
+#define OS_DESKTOP_IME_USERDICT_PATH \
+    "/data/system/ime/user-dictionary-v1"
+#define OS_DESKTOP_IME_USERDICT_FALLBACK_PATH \
+    "/ext/system/ime/user-dictionary-v1"
+
+static uint32_t desktop_ime_user_dictionary_count(void) {
+    const char *path = desktop_settings_read_path(
+        OS_DESKTOP_IME_USERDICT_PATH, OS_DESKTOP_IME_USERDICT_FALLBACK_PATH);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    uint8_t header[OS_IME_USERDICT_HEADER_BYTES];
+    ssize_t count = read(fd, header, sizeof(header));
+    (void)close(fd);
+    if (count != (ssize_t)sizeof(header) ||
+        memcmp(header, OS_IME_USERDICT_MAGIC, 5) != 0 ||
+        header[5] != 0 || header[6] != 0 || header[7] != 0 ||
+        os_ime_userdict_read_u32(header + 8) != OS_IME_USERDICT_VERSION)
+        return 0;
+    uint32_t entries = os_ime_userdict_read_u32(header + 12);
+    if (entries > OS_IME_USERDICT_MAX_ENTRIES) entries = 0;
+    return entries;
+}
+
+static int desktop_ime_preferences_read(
+        os_desktop_ime_preferences_t *preferences) {
+    if (!preferences) return -1;
+    const char *path = desktop_settings_read_path(
+        OS_DESKTOP_IME_PREFERENCES_PATH,
+        OS_DESKTOP_IME_PREFERENCES_FALLBACK_PATH);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat info;
+    int status = 0;
+    if (fstat(fd, &info) == 0 && info.st_size == (off_t)sizeof(*preferences)) {
+        ssize_t count = read(fd, preferences, sizeof(*preferences));
+        if (count == (ssize_t)sizeof(*preferences) &&
+            os_desktop_ime_preferences_valid(preferences))
+            status = 1;
+    }
+    (void)close(fd);
+    return status;
+}
+
+static int desktop_ime_preferences_store(compositor_state_t *state) {
+    if (!state || state->ime_prefs_generation == UINT64_MAX) return -1;
+    os_desktop_ime_preferences_t preferences;
+    if (os_desktop_ime_preferences_build(
+            &preferences, state->ime_prefs_generation + 1U,
+            state->ime_page_size, state->ime_prefs_flags,
+            state->ime_userdict_clear_generation) != 0)
+        return -1;
+    const char *path = desktop_settings_storage_path(
+        OS_DESKTOP_IME_PREFERENCES_PATH,
+        OS_DESKTOP_IME_PREFERENCES_FALLBACK_PATH);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    if (fchmod(fd, 0644) != 0) {
+        (void)close(fd);
+        return -1;
+    }
+    ssize_t written = write(fd, &preferences, sizeof(preferences));
+    int synced = fsync(fd);
+    int closed = close(fd);
+    if (written != (ssize_t)sizeof(preferences) || synced != 0 || closed != 0)
+        return -1;
+    state->ime_prefs_generation = preferences.generation;
+    printf("IME preferences saved: generation=%llu page=%u flags=%u cleargen=%u\n",
+           (unsigned long long)preferences.generation, preferences.page_size,
+           preferences.flags, preferences.userdict_clear_generation);
+    fflush(stdout);
+    return 0;
+}
+
+static int desktop_ime_preferences_load(compositor_state_t *state) {
+    if (!state) return -1;
+    os_desktop_ime_preferences_t preferences = {0};
+    int status = desktop_ime_preferences_read(&preferences);
+    if (status > 0) {
+        state->ime_page_size = preferences.page_size;
+        state->ime_prefs_flags = preferences.flags;
+        state->ime_prefs_generation = preferences.generation;
+        state->ime_userdict_clear_generation =
+            preferences.userdict_clear_generation;
+        return 1;
+    }
+    state->ime_page_size = OS_DESKTOP_IME_PAGE_SIZE_DEFAULT;
+    state->ime_prefs_flags = OS_DESKTOP_IME_PREF_SHOW_CANDIDATES |
+                             OS_DESKTOP_IME_PREF_USER_DICTIONARY;
+    state->ime_prefs_generation = 0;
+    state->ime_userdict_clear_generation = 0;
+    if (desktop_ime_preferences_store(state) != 0) return -1;
+    return 0;
+}
+
+static void desktop_ime_preferences_notify(compositor_state_t *state) {
+    if (!state) return;
+    input_method_state_t *method = state->active_input_method;
+    if (method && method->active && method->keyboard_grab_resource)
+        (void)input_method_keyboard_grab_send_keymap(
+            state, method->keyboard_grab_resource);
+}
+
+static int desktop_ime_preferences_apply(compositor_state_t *state,
+                                         uint32_t page_size, uint32_t flags) {
+    if (!state || page_size < OS_DESKTOP_IME_PAGE_SIZE_MIN ||
+        page_size > OS_DESKTOP_IME_PAGE_SIZE_MAX ||
+        (page_size & 1U) == 0U ||
+        (flags & ~OS_DESKTOP_IME_PREF_ALL_MASK) != 0)
+        return -1;
+    if (state->ime_page_size == page_size && state->ime_prefs_flags == flags)
+        return 0;
+    state->ime_page_size = page_size;
+    state->ime_prefs_flags = flags;
+    if (desktop_ime_preferences_store(state) != 0) return -1;
+    desktop_ime_preferences_notify(state);
+    printf("IME preferences applied: page=%u flags=%u\n", page_size, flags);
+    fflush(stdout);
+    return 0;
+}
+
+static int desktop_ime_user_dictionary_clear(compositor_state_t *state) {
+    if (!state || state->ime_userdict_clear_generation == UINT32_MAX)
+        return -1;
+    state->ime_userdict_clear_generation++;
+    if (desktop_ime_preferences_store(state) != 0) return -1;
+    (void)unlink(OS_DESKTOP_IME_USERDICT_PATH);
+    (void)unlink(OS_DESKTOP_IME_USERDICT_FALLBACK_PATH);
+    desktop_ime_preferences_notify(state);
+    printf("IME user dictionary cleared: generation=%u\n",
+           state->ime_userdict_clear_generation);
+    fflush(stdout);
+    return 0;
+}
 
 static int desktop_input_language_store(compositor_state_t *state) {
     if (!state || state->input_language >= OS_DESKTOP_LANGUAGE_COUNT ||
@@ -21326,6 +22173,233 @@ static void window_raise(compositor_state_t *state, surface_state_t *root) {
         state->surfaces[other_count + i] = group[i];
 }
 
+#define DOCK_MENU_WIDTH 190U
+#define DOCK_MENU_ROW_HEIGHT 28U
+#define DOCK_MENU_PADDING 6U
+
+static unsigned dock_menu_build(const compositor_state_t *state,
+                                os_menu_item_t *items, unsigned capacity) {
+    if (!state || !items) return 0;
+    uint32_t flags = 0;
+    if (state->dock_menu_pinned) flags |= OS_MENU_FLAG_PINNED;
+    if (state->dock_menu_window_count) flags |= OS_MENU_FLAG_HAS_WINDOW;
+    if (state->dock_menu_window_count > 1U)
+        flags |= OS_MENU_FLAG_MULTIPLE_WINDOWS;
+    if (state->dock_menu_minimized) flags |= OS_MENU_FLAG_WINDOW_MINIMIZED;
+    return os_menu_build(state->dock_menu_is_window
+                             ? OS_MENU_KIND_DOCK_WINDOW
+                             : OS_MENU_KIND_DOCK_APP,
+                         flags, items, capacity);
+}
+
+static uint32_t dock_menu_height(const compositor_state_t *state) {
+    os_menu_item_t items[OS_MENU_MAX_ITEMS];
+    unsigned count = dock_menu_build(state, items, OS_MENU_MAX_ITEMS);
+    return DOCK_MENU_PADDING * 2U + count * DOCK_MENU_ROW_HEIGHT;
+}
+
+static int dock_menu_row_at(const compositor_state_t *state, int32_t x,
+                            int32_t y) {
+    if (!state || !state->dock_menu_open) return -1;
+    os_menu_item_t items[OS_MENU_MAX_ITEMS];
+    unsigned count = dock_menu_build(state, items, OS_MENU_MAX_ITEMS);
+    if (x < state->dock_menu_x ||
+        x >= state->dock_menu_x + (int32_t)DOCK_MENU_WIDTH ||
+        y < state->dock_menu_y + (int32_t)DOCK_MENU_PADDING ||
+        y >= state->dock_menu_y + (int32_t)dock_menu_height(state) -
+            (int32_t)DOCK_MENU_PADDING)
+        return -1;
+    int32_t row = (y - state->dock_menu_y -
+                   (int32_t)DOCK_MENU_PADDING) /
+                  (int32_t)DOCK_MENU_ROW_HEIGHT;
+    return row >= 0 && (uint32_t)row < count ? row : -1;
+}
+
+static void dock_menu_close(compositor_state_t *state) {
+    if (!state) return;
+    state->dock_menu_open = 0;
+    state->dock_pointer_grab = 0;
+    state->dock_menu_hover = -1;
+    state->dock_menu_window_id = 0;
+    state->dock_menu_entry_id = 0;
+    state->dock_menu_window_count = 0;
+    state->dock_menu_pinned = 0;
+    state->dock_menu_is_window = 0;
+    state->dock_menu_minimized = 0;
+}
+
+static void dock_menu_show(compositor_state_t *state,
+                           const dock_item_t *item) {
+    if (!state || !item || !item->app_entry_id) return;
+    surface_state_t *window = item->window
+        ? window_surface_root(item->window) : NULL;
+    state->dock_menu_open = 1;
+    state->dock_menu_entry_id = item->app_entry_id;
+    state->dock_menu_window_id = window ? window->desktop_window_id : 0;
+    state->dock_menu_window_count = item->window_count;
+    state->dock_menu_pinned = item->pinned ? 1 : 0;
+    state->dock_menu_is_window = window != NULL;
+    state->dock_menu_minimized = window && window->minimized ? 1 : 0;
+    state->dock_menu_hover = -1;
+    keyboard_focus_set(state, NULL);
+    int32_t height = (int32_t)dock_menu_height(state);
+    int32_t x = state->pointer_x - (int32_t)(DOCK_MENU_WIDTH / 2U);
+    int32_t maximum_x = (int32_t)state->screen.width -
+        (int32_t)DOCK_MENU_WIDTH - 4;
+    if (x < 4) x = 4;
+    if (x > maximum_x) x = maximum_x;
+    int32_t y = (int32_t)state->screen.height -
+        (int32_t)dock_height((uint32_t)state->screen.height) - height - 4;
+    if (y < 4) y = 4;
+    state->dock_menu_x = x;
+    state->dock_menu_y = y;
+    printf("Dock context menu opened entry=%llu window=%llu count=%u pinned=%d\n",
+           (unsigned long long)state->dock_menu_entry_id,
+           (unsigned long long)state->dock_menu_window_id,
+           state->dock_menu_window_count, state->dock_menu_pinned);
+    fflush(stdout);
+}
+
+static void dock_menu_activate(compositor_state_t *state, int row) {
+    if (!state || row < 0) return;
+    os_menu_item_t items[OS_MENU_MAX_ITEMS];
+    unsigned count = dock_menu_build(state, items, OS_MENU_MAX_ITEMS);
+    if ((unsigned)row >= count ||
+        !(items[row].flags & OS_MENU_ITEM_ENABLED)) {
+        dock_menu_close(state);
+        render_scene(state);
+        return;
+    }
+    uint16_t action = items[row].action;
+    uint64_t entry = state->dock_menu_entry_id;
+    uint64_t window_id = state->dock_menu_window_id;
+    uint32_t window_count = state->dock_menu_window_count;
+    int pinned = state->dock_menu_pinned;
+    int is_window = state->dock_menu_is_window;
+    surface_state_t *window = window_id
+        ? desktop_window_find(state, window_id) : NULL;
+    dock_menu_close(state);
+    if (is_window && !window) {
+        printf("Dock context window gone id=%llu\n",
+               (unsigned long long)window_id);
+        fflush(stdout);
+        render_scene(state);
+        return;
+    }
+    switch (action) {
+    case OS_MENU_ACTION_ACTIVATE_WINDOW:
+        if (window) {
+            if (window->minimized) {
+                dock_window_activate(state, window);
+            } else {
+                if (window->workspace_id != state->active_workspace)
+                    (void)workspace_switch(state, window->workspace_id);
+                window_minimized_set(window, 0);
+                window_raise(state, window);
+                keyboard_focus_set(state, window);
+            }
+            printf("Dock context activated window id=%llu\n",
+                   (unsigned long long)window_id);
+        }
+        break;
+    case OS_MENU_ACTION_MINIMIZE_WINDOW:
+        if (window && !window->minimized) {
+            int focused = window_surface_root(state->keyboard_focus) == window;
+            window_minimized_set(window, 1);
+            if (focused) {
+                surface_state_t *fallback = workspace_window_pick(
+                    state, state->active_workspace, window);
+                if (fallback) {
+                    window_raise(state, fallback);
+                    keyboard_focus_set(state, fallback);
+                } else {
+                    keyboard_focus_set(state, NULL);
+                }
+            }
+            printf("Dock context minimized window id=%llu\n",
+                   (unsigned long long)window_id);
+        }
+        break;
+    case OS_MENU_ACTION_CLOSE_WINDOW:
+        if (window && window->xdg_toplevel_resource) {
+            xdg_toplevel_send_close(window->xdg_toplevel_resource);
+            printf("Dock context close requested id=%llu\n",
+                   (unsigned long long)window_id);
+        }
+        break;
+    case OS_MENU_ACTION_SHOW_WINDOW_GROUP:
+        if (window_count > 1U) {
+            dock_item_t item = {0};
+            item.window = window;
+            item.app_entry_id = entry;
+            item.window_count = window_count;
+            item.pinned = pinned;
+            if (dock_group_open(state, &item)) {
+                render_scene(state);
+                return;
+            }
+        }
+        break;
+    case OS_MENU_ACTION_PIN_TO_DOCK:
+    case OS_MENU_ACTION_UNPIN_FROM_DOCK: {
+        int index = desktop_application_index_for_entry(state, entry);
+        if (index >= 0) {
+            (void)desktop_dock_pin_toggle(state, (uint32_t)index);
+            printf("Dock context %s app entry=%llu\n", pinned ? "unpinned" : "pinned",
+                   (unsigned long long)entry);
+        }
+        break;
+    }
+    case OS_MENU_ACTION_LAUNCH_APP:
+        (void)desktop_dock_pin_launch(state, entry);
+        break;
+    default:
+        break;
+    }
+    fflush(stdout);
+    render_scene(state);
+}
+
+static void render_dock_menu(compositor_state_t *state, uint32_t width,
+                             uint32_t height) {
+    if (!state || !state->dock_menu_open) return;
+    os_menu_item_t items[OS_MENU_MAX_ITEMS];
+    unsigned count = dock_menu_build(state, items, OS_MENU_MAX_ITEMS);
+    if (!count) return;
+    uint32_t x = (uint32_t)state->dock_menu_x;
+    uint32_t y = (uint32_t)state->dock_menu_y;
+    uint32_t menu_height = dock_menu_height(state);
+    int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    os_fluent2_shell_menu_style_t menu =
+        os_fluent2_shell_menu_style(state->dwm_dark, state->desktop_accent);
+    dock_fill_round_rect(state, width, height, x + 3U, y + 3U,
+        DOCK_MENU_WIDTH, menu_height, 10U, 0xff080b10U);
+    dock_fill_round_rect(state, width, height, x, y,
+        DOCK_MENU_WIDTH, menu_height, 10U,
+        fluent2 ? menu.border : 0xff52647aU);
+    dock_fill_round_rect(state, width, height, x + 1U, y + 1U,
+        DOCK_MENU_WIDTH - 2U, menu_height - 2U, 9U,
+        fluent2 ? menu.tint : 0xff1c2633U);
+    for (uint32_t row = 0; row < count; ++row) {
+        uint32_t row_y = y + DOCK_MENU_PADDING + row * DOCK_MENU_ROW_HEIGHT;
+        int hovered = (int32_t)row == state->dock_menu_hover;
+        int enabled = (items[row].flags & OS_MENU_ITEM_ENABLED) != 0;
+        if (hovered && enabled)
+            dock_fill_round_rect(state, width, height, x + 5U, row_y,
+                DOCK_MENU_WIDTH - 10U, DOCK_MENU_ROW_HEIGHT, 7U,
+                fluent2 ? menu.row_hover
+                        : os_desktop_accent_colors(
+                              state->desktop_accent).selection);
+        os_shell_font_draw(state->scene_pixels, width, height, items[row].label,
+            (int32_t)(x + 14U), (int32_t)(row_y + 9U),
+            DOCK_MENU_WIDTH - 28U,
+            fluent2 ? (!enabled ? menu.text_disabled
+                               : hovered ? menu.row_hover_text
+                                         : menu.text_primary)
+                    : (!enabled ? 0xff77869aU : 0xffedf4fbU));
+    }
+}
+
 static int key_is_pressed(const compositor_state_t *state, uint32_t code) {
     for (uint32_t i = 0; i < state->pressed_key_count; ++i)
         if (state->pressed_keys[i] == code) return 1;
@@ -22615,36 +23689,211 @@ static void session_credential_clear(os_session_credential_v1_t *record) {
     for (size_t i = 0; i < sizeof(*record); ++i) bytes[i] = 0;
 }
 
+static void system_account_clear(os_user_account_v1_t *account) {
+    volatile uint8_t *bytes = (volatile uint8_t *)account;
+    for (size_t i = 0; i < sizeof(*account); ++i) bytes[i] = 0;
+}
+
+/* The one and only local account, created on first boot with no password.
+ * There is deliberately no user list and no add/remove-account operation. */
+static os_user_account_v1_t system_account_default(void) {
+    os_user_account_v1_t account;
+    memset(&account, 0, sizeof(account));
+    account.magic = OS_USER_ACCOUNT_MAGIC;
+    account.version = OS_USER_ACCOUNT_VERSION;
+    account.record_size = sizeof(account);
+    account.user_id = OS_USER_ACCOUNT_USER_ID;
+    account.iterations = OS_USER_ACCOUNT_ITERATIONS;
+    /* No password means no login prompt; autologin is an explicit choice
+     * stored only after the user turns it on. */
+    account.flags = 0;
+    account.session_lock_seconds = OS_USER_ACCOUNT_LOCK_DISABLED;
+    struct timespec created;
+    if (clock_gettime(CLOCK_REALTIME, &created) == 0 && created.tv_sec > 0)
+        account.created_epoch = (uint32_t)created.tv_sec;
+    snprintf(account.username, sizeof(account.username), "user");
+    snprintf(account.display_name, sizeof(account.display_name), "Local user");
+    return account;
+}
+
+static long system_account_call(uint64_t operation,
+                                os_user_account_v1_t *account) {
+    return syscall(OS_LINUX_SYS_USER_ACCOUNT, operation, (uintptr_t)account,
+                   sizeof(*account));
+}
+
+static int system_boot_call(uint64_t operation,
+                            os_system_boot_v1_t *record) {
+    long status = syscall(OS_LINUX_SYS_SYSTEM_BOOT, operation,
+                          (uintptr_t)record, sizeof(*record));
+    return status == OS_SYSTEM_BOOT_OK ? 0 : -1;
+}
+
+/* Publish only the non-secret account fields for the Settings app.  The
+ * authoritative record (with salt and digest) stays behind the kernel gate. */
+static void system_account_info_write(compositor_state_t *state) {
+    if (!state || !state->account_known || !state->account_persistent) return;
+    char buffer[384];
+    int length = snprintf(buffer, sizeof(buffer),
+        "username=%s\ndisplay_name=%s\nflags=%u\nautologin=%u\n"
+        "session_lock_seconds=%u\n",
+        state->account.username, state->account.display_name,
+        (unsigned)state->account.flags,
+        (state->account.flags & OS_USER_ACCOUNT_FLAG_AUTOLOGIN) ? 1U : 0U,
+        (unsigned)state->account.session_lock_seconds);
+    if (length <= 0 || (size_t)length >= sizeof(buffer)) return;
+    int fd = open(OS_USER_ACCOUNT_INFO_PATH,
+                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    ssize_t written = write(fd, buffer, (size_t)length);
+    (void)close(fd);
+    if (written != (ssize_t)length)
+        puts("Single account info projection could not be written");
+}
+
+static int system_account_store(compositor_state_t *state) {
+    if (!state || !state->account_known) return -1;
+    long status = system_account_call(OS_USER_ACCOUNT_OP_REPLACE,
+                                      &state->account);
+    if (status == OS_USER_ACCOUNT_NOT_FOUND)
+        status = system_account_call(OS_USER_ACCOUNT_OP_CREATE,
+                                     &state->account);
+    if (status != OS_USER_ACCOUNT_OK) return -1;
+    system_account_info_write(state);
+    return 0;
+}
+
 static void session_lock_load(compositor_state_t *state) {
-    os_session_credential_v1_t record = {0};
-    long status = syscall(OS_LINUX_SYS_SESSION_CREDENTIAL,
-        OS_SESSION_CREDENTIAL_LOAD, &record, sizeof(record));
-    if (status == OS_SESSION_CREDENTIAL_OK &&
-        record.magic == OS_SESSION_CREDENTIAL_MAGIC &&
-        record.version == OS_SESSION_CREDENTIAL_VERSION &&
-        record.iterations == OS_SESSION_CREDENTIAL_ITERATIONS && !record.reserved) {
-        memcpy(state->session_lock.salt, record.salt, sizeof(record.salt));
-        memcpy(state->session_lock.digest, record.digest, sizeof(record.digest));
-        state->session_lock.configured = 1;
-        state->session_lock.mode = SESSION_LOCK_LOCKED;
+    os_user_account_v1_t account = system_account_default();
+    long status = system_account_call(OS_USER_ACCOUNT_OP_LOAD, &account);
+    if (status == OS_USER_ACCOUNT_OK && !os_user_account_valid(&account))
+        status = OS_USER_ACCOUNT_ERROR;
+
+    if (status == OS_USER_ACCOUNT_NOT_FOUND) {
+        /* Upgrade an image from before accounts existed: the existing
+         * session-lock password becomes the single account's password. */
+        os_session_credential_v1_t legacy = {0};
+        long legacy_status = syscall(OS_LINUX_SYS_SESSION_CREDENTIAL,
+            OS_SESSION_CREDENTIAL_LOAD, &legacy, sizeof(legacy));
+        if (legacy_status == OS_SESSION_CREDENTIAL_OK &&
+            legacy.magic == OS_SESSION_CREDENTIAL_MAGIC &&
+            legacy.version == OS_SESSION_CREDENTIAL_VERSION &&
+            legacy.iterations == OS_SESSION_CREDENTIAL_ITERATIONS &&
+            !legacy.reserved) {
+            account.flags = OS_USER_ACCOUNT_FLAG_PASSWORD_SET;
+            memcpy(account.salt, legacy.salt, sizeof(account.salt));
+            memcpy(account.digest, legacy.digest, sizeof(account.digest));
+        } else if (legacy_status == OS_SESSION_CREDENTIAL_NO_VOLUME) {
+            status = OS_USER_ACCOUNT_NO_VOLUME;
+        } else if (legacy_status == OS_SESSION_CREDENTIAL_ERROR) {
+            status = OS_USER_ACCOUNT_ERROR;
+        }
+        session_credential_clear(&legacy);
+        if (status == OS_USER_ACCOUNT_NOT_FOUND) {
+            long created = system_account_call(
+                OS_USER_ACCOUNT_OP_CREATE, &account);
+            if (created == OS_USER_ACCOUNT_OK) {
+                status = OS_USER_ACCOUNT_OK;
+            } else if (created == OS_USER_ACCOUNT_EXISTS) {
+                status = system_account_call(
+                    OS_USER_ACCOUNT_OP_LOAD, &account);
+            } else {
+                status = created == OS_USER_ACCOUNT_NO_VOLUME
+                    ? OS_USER_ACCOUNT_NO_VOLUME : OS_USER_ACCOUNT_ERROR;
+            }
+        }
+    }
+
+    state->account_known = 0;
+    state->account_persistent = 0;
+    state->account_signin_blocked = 0;
+    if (status == OS_USER_ACCOUNT_OK && os_user_account_valid(&account)) {
+        state->account = account;
+        state->account_known = 1;
+        state->account_persistent = 1;
+        system_account_info_write(state);
+        memcpy(state->session_lock.salt, account.salt, sizeof(account.salt));
+        memcpy(state->session_lock.digest, account.digest,
+               sizeof(account.digest));
+        state->session_lock.configured =
+            (account.flags & OS_USER_ACCOUNT_FLAG_PASSWORD_SET) != 0;
         state->session_lock_persistence = 1;
-        puts("Wayland session restored locked");
-    } else if (status == OS_SESSION_CREDENTIAL_NOT_FOUND) {
-        state->session_lock_persistence = 1;
-    } else if (status == OS_SESSION_CREDENTIAL_NO_VOLUME) {
+        int needs_password = 0;
+        int policy = os_user_account_login_policy(&account, 1,
+                                                   &needs_password);
+        if (policy == OS_USER_ACCOUNT_LOGIN_OK) {
+            state->session_lock.mode = SESSION_LOCK_OPEN;
+            puts("Wayland session auto-login");
+        } else if (policy == OS_USER_ACCOUNT_LOGIN_NEED_PASSWORD) {
+            state->session_lock.mode = SESSION_LOCK_LOCKED;
+            puts("Wayland session restored locked");
+        } else {
+            /* A disabled or locked account blocks sign-in; the login screen
+             * says so and only recovery or power actions remain. */
+            state->account_signin_blocked = 1;
+            state->session_lock.mode = SESSION_LOCK_ERROR;
+            puts(policy == OS_USER_ACCOUNT_LOGIN_DISABLED
+                ? "Wayland session account disabled; sign-in blocked"
+                : "Wayland session account locked; sign-in blocked");
+        }
+    } else if (status == OS_USER_ACCOUNT_NO_VOLUME) {
+        state->account = system_account_default();
+        state->account_known = 1;
+        state->account_persistent = 0;
         state->session_lock_persistence = 0;
+        state->session_lock.mode = SESSION_LOCK_OPEN;
+        puts("Wayland session using volatile account; no /data");
     } else {
         state->session_lock_persistence = -1;
         state->session_lock.mode = SESSION_LOCK_ERROR;
         puts("Wayland session credential storage error; session locked");
+        if (status == OS_USER_ACCOUNT_ERROR)
+            puts("Single account record is damaged; refusing to guess");
     }
-    session_credential_clear(&record);
+    system_account_clear(&account);
     fflush(stdout);
 }
 
 static int session_lock_store(compositor_state_t *state, int replace) {
     if (!state->session_lock_persistence) return 0;
     if (state->session_lock_persistence < 0) return -1;
+    os_user_account_v1_t account = state->account_known
+        ? state->account : system_account_default();
+    account.magic = OS_USER_ACCOUNT_MAGIC;
+    account.version = OS_USER_ACCOUNT_VERSION;
+    account.record_size = sizeof(account);
+    account.user_id = OS_USER_ACCOUNT_USER_ID;
+    account.iterations = OS_USER_ACCOUNT_ITERATIONS;
+    account.flags |= OS_USER_ACCOUNT_FLAG_PASSWORD_SET;
+    account.flags &= ~OS_USER_ACCOUNT_FLAG_MUST_CHANGE_PASSWORD;
+    memcpy(account.salt, replace ? state->session_lock.new_salt :
+           state->session_lock.salt, sizeof(account.salt));
+    memcpy(account.digest, replace ? state->session_lock.new_digest :
+           state->session_lock.digest, sizeof(account.digest));
+    if (!account.username[0])
+        snprintf(account.username, sizeof(account.username), "user");
+    if (!account.display_name[0])
+        snprintf(account.display_name, sizeof(account.display_name),
+                 "Local user");
+    long status = system_account_call(
+        replace ? OS_USER_ACCOUNT_OP_REPLACE : OS_USER_ACCOUNT_OP_CREATE,
+        &account);
+    if (status == OS_USER_ACCOUNT_EXISTS && !replace)
+        status = system_account_call(OS_USER_ACCOUNT_OP_REPLACE, &account);
+    if (status == OS_USER_ACCOUNT_OK) {
+        state->account = account;
+        state->account_known = 1;
+        state->account_persistent = 1;
+        system_account_clear(&account);
+        system_account_info_write(state);
+        return 0;
+    }
+    long failure = status;
+    system_account_clear(&account);
+    /* A kernel without the account syscall still has the legacy credential
+     * path; keep the session lock usable there.  Positive statuses mean the
+     * store exists but rejected/corrupted the record and must stay an error. */
+    if (failure >= 0 || state->session_lock_persistence < 0) return -1;
     os_session_credential_v1_t record = {
         .magic = OS_SESSION_CREDENTIAL_MAGIC,
         .version = OS_SESSION_CREDENTIAL_VERSION,
@@ -22654,11 +23903,62 @@ static int session_lock_store(compositor_state_t *state, int replace) {
            state->session_lock.salt, sizeof(record.salt));
     memcpy(record.digest, replace ? state->session_lock.new_digest :
            state->session_lock.digest, sizeof(record.digest));
-    long status = syscall(OS_LINUX_SYS_SESSION_CREDENTIAL,
+    long legacy_status = syscall(OS_LINUX_SYS_SESSION_CREDENTIAL,
         replace ? OS_SESSION_CREDENTIAL_REPLACE : OS_SESSION_CREDENTIAL_CREATE,
         &record, sizeof(record));
     session_credential_clear(&record);
-    return status == OS_SESSION_CREDENTIAL_OK ? 0 : -1;
+    return legacy_status == OS_SESSION_CREDENTIAL_OK ? 0 : -1;
+}
+
+/* ------------------------------------------------------------ boot health */
+
+static int system_boot_load_state(compositor_state_t *state) {
+    os_system_boot_v1_t record;
+    memset(&record, 0, sizeof(record));
+    if (!state || system_boot_call(OS_SYSTEM_BOOT_OP_LOAD, &record) != 0 ||
+        !os_system_boot_valid(&record)) {
+        if (state) state->system_boot_known = 0;
+        return 0;
+    }
+    state->system_boot = record;
+    state->system_boot_known = 1;
+    return 1;
+}
+
+static int system_boot_store_state(compositor_state_t *state) {
+    if (!state || !state->system_boot_known) return -1;
+    return system_boot_call(OS_SYSTEM_BOOT_OP_STORE, &state->system_boot);
+}
+
+/* Called exactly once per boot, after a login succeeds or the desktop needs
+ * no login.  This is the kernel's boot-success marker: a desktop that never
+ * gets here leaves the attempt counter raised for the next boot. */
+static void system_boot_mark_ready(compositor_state_t *state) {
+    if (!state || state->system_boot_notified) return;
+    if (!state->system_boot_known && !system_boot_load_state(state)) return;
+    uint32_t update_state = state->system_boot.update_state;
+    uint32_t attempts = state->system_boot.boot_attempts;
+    os_system_boot_mark_ready(&state->system_boot);
+    state->system_boot_notified = 1;
+    if (system_boot_store_state(state) == 0) {
+        printf("System boot: desktop ready, attempts=%u cleared, update=%u verified\n",
+               (unsigned)attempts, (unsigned)update_state);
+    } else {
+        printf("System boot: success marker could not be saved\n");
+    }
+    fflush(stdout);
+}
+
+static void system_boot_enter_recovery(compositor_state_t *state,
+                                       const char *message) {
+    if (!state) return;
+    state->system_recovery_active = 1;
+    state->system_recovery_selected = 0;
+    /* Keep the lock mode non-OPEN so no client receives desktop input while
+     * the recovery menu is up.  The menu renderer takes over the screen. */
+    state->session_lock.mode = SESSION_LOCK_LOCKED;
+    printf("System recovery: %s\n", message ? message : "menu opened");
+    fflush(stdout);
 }
 
 static void session_lock_enter(compositor_state_t *state, int change_password) {
@@ -22702,6 +24002,8 @@ static void session_lock_enter(compositor_state_t *state, int change_password) {
     state->screenshot_select_mode = 0;
     state->screenshot_feedback = 0;
     state->session_lock_shift = 0;
+    state->session_lock_power_menu = 0;
+    state->session_lock_power_selected = 0;
     if (change_password) (void)session_lock_begin_change(&state->session_lock);
     else session_lock_begin(&state->session_lock);
     render_scene(state);
@@ -22723,9 +24025,77 @@ static void session_lock_restore_focus(compositor_state_t *state) {
     render_scene(state);
 }
 
+static void system_recovery_activate(compositor_state_t *state) {
+    uint8_t selected = state->system_recovery_selected;
+    if (selected > 4U) selected = 0;
+    if (!state->system_boot_known) (void)system_boot_load_state(state);
+    if (selected == 3U || selected == 4U) {
+        puts(selected == 3U
+            ? "System recovery: power off requested"
+            : "System recovery: restart requested");
+        fflush(stdout);
+        (void)syscall(OS_LINUX_SYS_SYSTEM_POWER,
+            selected == 3U ? OS_LINUX_SYSTEM_POWER_OFF
+                           : OS_LINUX_SYSTEM_POWER_RESTART, 0, 0);
+        return;
+    }
+    if (selected == 1U) {
+        /* Safe mode changes how the next boot configures the desktop, so it
+         * is entered through a real restart rather than a fake label. */
+        if (state->system_boot_known) {
+            (void)os_system_boot_request_safe_mode(&state->system_boot);
+            (void)system_boot_store_state(state);
+        }
+        puts("System recovery: safe mode selected, restarting");
+        fflush(stdout);
+        (void)syscall(OS_LINUX_SYS_SYSTEM_POWER,
+                      OS_LINUX_SYSTEM_POWER_RESTART, 0, 0);
+        return;
+    }
+    if (selected == 2U) {
+        if (state->system_boot_known) {
+            (void)os_system_boot_record_rollback(&state->system_boot);
+            (void)os_system_boot_mark_ready(&state->system_boot);
+            (void)system_boot_store_state(state);
+            state->system_boot_notified = 1;
+        }
+        puts("System recovery: update rolled back");
+    } else {
+        if (state->system_boot_known) {
+            state->system_boot.flags &=
+                ~OS_SYSTEM_BOOT_FLAG_RECOVERY_REQUESTED;
+            (void)system_boot_store_state(state);
+        }
+        puts("System recovery: continue selected");
+    }
+    fflush(stdout);
+    state->system_recovery_active = 0;
+    state->system_recovery_selected = 0;
+    state->session_lock_shift = 0;
+    state->session_lock.message = SESSION_LOCK_MESSAGE_NONE;
+    if (state->account_signin_blocked) {
+        /* Recovery choices must not bypass a disabled/locked account gate. */
+        state->session_lock.mode = SESSION_LOCK_ERROR;
+        render_scene(state);
+        return;
+    }
+    if (state->session_lock.configured) {
+        /* Password accounts still have to sign in after the recovery choice. */
+        state->session_lock.mode = SESSION_LOCK_LOCKED;
+        render_scene(state);
+        return;
+    }
+    state->session_lock.mode = SESSION_LOCK_OPEN;
+    system_boot_mark_ready(state);
+    session_lock_restore_focus(state);
+}
+
 static void session_lock_keyboard(compositor_state_t *state,
                                   const os_linux_input_event_t *event) {
-    if (state->session_lock.mode == SESSION_LOCK_ERROR) return;
+    /* A disabled/locked account blocks sign-in but must still allow the
+     * sign-in power menu, so only a storage error stops input entirely. */
+    if (state->session_lock.mode == SESSION_LOCK_ERROR &&
+        !state->account_signin_blocked) return;
     if (event->type == OS_LINUX_INPUT_EVENT_STATE_RESET) {
         state->session_lock_shift = 0;
         return;
@@ -22733,6 +24103,57 @@ static void session_lock_keyboard(compositor_state_t *state,
     if (event->type != OS_LINUX_INPUT_EVENT_KEY) return;
     uint32_t code = set1_to_evdev(event->code);
     if (!code) return;
+    if (state->system_recovery_active) {
+        if (event->value != 1U) return;
+        if (code == 103U || code == 104U) {
+            if (state->system_recovery_selected) --state->system_recovery_selected;
+        } else if (code == 108U || code == 109U) {
+            if (state->system_recovery_selected < 4U)
+                ++state->system_recovery_selected;
+        } else if (code == 28U || code == 96U) {
+            system_recovery_activate(state);
+            return;
+        }
+        render_scene(state);
+        return;
+    }
+    if (state->session_lock_power_menu) {
+        if (event->value != 1U) return;
+        if (code == 103U || code == 104U) {
+            if (state->session_lock_power_selected)
+                --state->session_lock_power_selected;
+        } else if (code == 108U || code == 109U) {
+            if (state->session_lock_power_selected < 2U)
+                ++state->session_lock_power_selected;
+        } else if (code == 1U) {
+            state->session_lock_power_menu = 0;
+        } else if (code == 28U || code == 96U) {
+            uint8_t selected = state->session_lock_power_selected;
+            state->session_lock_power_menu = 0;
+            if (selected == 1U || selected == 2U) {
+                puts(selected == 1U
+                    ? "Wayland session power menu: restart selected"
+                    : "Wayland session power menu: power off selected");
+                fflush(stdout);
+                (void)syscall(OS_LINUX_SYS_SYSTEM_POWER,
+                    selected == 1U ? OS_LINUX_SYSTEM_POWER_RESTART
+                                   : OS_LINUX_SYSTEM_POWER_OFF, 0, 0);
+            }
+        }
+        render_scene(state);
+        return;
+    }
+    if (code == 1U &&
+        ((state->session_lock.mode == SESSION_LOCK_LOCKED &&
+          state->session_lock.configured && !state->session_lock.changing) ||
+         state->account_signin_blocked)) {
+        state->session_lock_power_menu = 1;
+        state->session_lock_power_selected = 0;
+        puts("Wayland session power menu opened");
+        fflush(stdout);
+        render_scene(state);
+        return;
+    }
     if (code == 42U || code == 54U) {
         uint8_t bit = code == 42U ? 1U : 2U;
         if (event->value) state->session_lock_shift |= bit;
@@ -22768,7 +24189,9 @@ static void session_lock_keyboard(compositor_state_t *state,
             fflush(stdout);
         } else if (opened) {
             state->session_lock_shift = 0;
+            state->session_lock_power_menu = 0;
             session_lock_restore_focus(state);
+            system_boot_mark_ready(state);
             puts("Wayland session unlocked");
             fflush(stdout);
         } else if (previous != state->session_lock.mode) {
@@ -23151,6 +24574,13 @@ static void keyboard_deliver(compositor_state_t *state,
             state->screenshot_feedback = 0U;
             render_scene(state);
         }
+        /* Escape cancels an in-flight file drag (window drags use their own
+         * cancel path).  The source receives wl_data_source.cancelled. */
+        if (state->drag_active && event->value == 1U && code == 1U) {
+            data_drag_cancel(state, 1);
+            render_scene(state);
+            return;
+        }
         if (code == 99U) { /* Print Screen is an OS-owned desktop action. */
             if (event->value == 1U) {
                 if (key_is_pressed(state, 29U) || key_is_pressed(state, 97U))
@@ -23219,6 +24649,30 @@ static void keyboard_deliver(compositor_state_t *state,
             (state->show_dock || state->desktop_settings_persistence_enabled) &&
             desktop_shortcut_claim(&state->shortcuts, code, action)) {
             desktop_shortcut_execute(state, action);
+            return;
+        }
+        if (state->dock_menu_open) {
+            if (!event->value) return;
+            if (code == 1U) {
+                dock_menu_close(state);
+                render_scene(state);
+            } else if (code == 103U || code == 108U) {
+                os_menu_item_t items[OS_MENU_MAX_ITEMS];
+                unsigned count = dock_menu_build(state, items, OS_MENU_MAX_ITEMS);
+                if (count) {
+                    int row = state->dock_menu_hover;
+                    int direction = code == 108U ? 1 : -1;
+                    if (row < 0) row = direction > 0 ? -1 : (int)count;
+                    for (unsigned step = 0; step < count; ++step) {
+                        row = (row + direction + (int)count) % (int)count;
+                        if (items[row].flags & OS_MENU_ITEM_ENABLED) break;
+                    }
+                    state->dock_menu_hover = row;
+                    render_scene(state);
+                }
+            } else if (code == 28U && state->dock_menu_hover >= 0) {
+                dock_menu_activate(state, state->dock_menu_hover);
+            }
             return;
         }
         if (state->desktop_context_open) {
@@ -24410,7 +25864,8 @@ static void data_drag_update(compositor_state_t *state,
         data_offer_state_t *offer = NULL;
         struct wl_resource *offer_resource = NULL;
         if (state->drag_source) {
-            if (!state->drag_source->resource ||
+            if ((!state->drag_source->resource &&
+                 !state->drag_source->internal_owned) ||
                 data_offer_create_for_device(device, state->drag_source,
                                              WL_DEMO_DATA_PROTOCOL_CORE,
                                              WL_DEMO_DATA_PROTOCOL_CORE,
@@ -24429,8 +25884,9 @@ static void data_drag_update(compositor_state_t *state,
                     WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY)
                     offer->selected_action =
                         WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
-                if (wl_resource_get_version(state->drag_source->resource) >=
-                    WL_DATA_SOURCE_ACTION_SINCE_VERSION)
+                if (state->drag_source->resource &&
+                    wl_resource_get_version(state->drag_source->resource) >=
+                        WL_DATA_SOURCE_ACTION_SINCE_VERSION)
                     wl_data_source_send_action(state->drag_source->resource,
                                                offer->selected_action);
             }
@@ -24459,12 +25915,406 @@ static void pointer_grab_clear_if_idle(compositor_state_t *state) {
     }
 }
 
+/* A desktop file icon dragged toward a File Manager window becomes a real
+ * data-device drag whose source is owned by the compositor.  The source
+ * offers the same text/uri-list payload a File Manager drag would offer. */
+static int desktop_icon_begin_wayland_drag(compositor_state_t *state) {
+    if (!state || state->drag_active || state->drag_source ||
+        !state->desktop_icon_pressed) return 0;
+    unsigned slot = state->desktop_icon_pressed - 1U;
+    if (slot >= DESKTOP_ICON_SLOTS || !state->desktop_file_kinds[slot]) return 0;
+    const char *root = desktop_file_root(desktop_file_volume());
+    if (!root || !desktop_file_name_valid(state->desktop_files.names[slot])) return 0;
+    char path[OS_FILE_CLIPBOARD_PATH_MAX];
+    int written = snprintf(path, sizeof(path), "%s/%s", root,
+                           state->desktop_files.names[slot]);
+    if (written <= 0 || (size_t)written >= sizeof(path)) return 0;
+    os_file_clipboard_path_t *paths = calloc(1, sizeof(*paths));
+    char *payload = calloc(1, OS_FILE_CLIPBOARD_PAYLOAD_MAX);
+    size_t length = 0;
+    if (!paths) { free(payload); return 0; }
+    if (!payload) { free(paths); return 0; }
+    snprintf(paths[0], sizeof(paths[0]), "%s", path);
+    if (os_file_clipboard_encode_list(paths, 1, 0, 0, payload,
+            OS_FILE_CLIPBOARD_PAYLOAD_MAX, &length) != 0) {
+        free(paths); free(payload); return 0;
+    }
+    free(paths);
+    data_source_state_t *source = calloc(1, sizeof(*source));
+    if (!source) { free(payload); return 0; }
+    source->compositor = state;
+    source->protocol_kind = WL_DEMO_DATA_PROTOCOL_CORE;
+    source->mime_count = 1;
+    snprintf(source->mime_types[0], sizeof(source->mime_types[0]), "%s",
+             OS_FILE_CLIPBOARD_URI_MIME);
+    source->actions = WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE |
+                      WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
+    source->actions_set = 1;
+    source->used = 1;
+    source->internal_owned = 1;
+    source->internal_payload = payload;
+    source->internal_length = length;
+    state->drag_source = source;
+    state->drag_client = NULL;
+    state->drag_origin = NULL;
+    state->drag_icon = NULL;
+    state->drag_owner_device = NULL;
+    state->drag_active = 1;
+    state->drag_dropped = 0;
+    state->drag_button = OS_LINUX_MOUSE_BUTTON_LEFT;
+    state->desktop_icon_drag_wayland = 1;
+    state->desktop_icon_drag_slot = slot;
+    desktop_icon_workarea_t area;
+    desktop_icon_workarea(state, &area);
+    desktop_icon_position_t preview = desktop_icon_position_clamp(
+        (desktop_icon_position_t){
+            state->pointer_x - state->desktop_icon_grab_x,
+            state->pointer_y - state->desktop_icon_grab_y
+        }, area);
+    state->desktop_icon_drag_x = preview.x;
+    state->desktop_icon_drag_y = preview.y;
+    printf("Desktop file drag started slot=%u name=%s\n", slot,
+           state->desktop_files.names[slot]);
+    fflush(stdout);
+    data_drag_update(state, surface_at(state, state->pointer_x,
+                                       state->pointer_y), 0);
+    render_scene(state);
+    return 1;
+}
+
+static int desktop_drop_source_allowed(const char *path) {
+    static const char *const roots[] = {"/data/home", "/ext/home"};
+    if (!path || !os_file_drag_path_valid(path)) return 0;
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
+        size_t length = strlen(roots[i]);
+        if (strncmp(path, roots[i], length) != 0) continue;
+        if (path[length] != '/') return 0;
+        const char *relative = path + length + 1;
+        if (!*relative) return 0;
+        if (!strncmp(relative, ".os-trash", 9U) &&
+            (relative[9] == '\0' || relative[9] == '/')) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int desktop_read_source_data(compositor_state_t *state,
+                                    data_source_state_t *source,
+                                    const char *mime_type, const char *tag,
+                                    char *buffer, size_t capacity,
+                                    size_t *length) {
+    if (!source || !source->resource || !buffer || capacity < 2 || !length ||
+        !mime_type || data_source_mime_index(source, mime_type) < 0)
+        return -1;
+    /*
+     * The source is another client (File Manager).  libwayland sends the fd
+     * through the source client's connection; the source then writes the URI
+     * list asynchronously from its own worker thread.  Retry once with a fresh
+     * pipe in case the first send request raced the source's drop handling.
+     */
+    for (unsigned attempt = 0; attempt < 2U; ++attempt) {
+        if (!source->resource || data_source_mime_index(source, mime_type) < 0)
+            break;
+        int fds[2];
+        if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) break;
+        wl_data_source_send_send(source->resource, mime_type, fds[1]);
+        /* libwayland duplicates the fd for the client's connection; the
+         * original write end is ours to close. */
+        close(fds[1]);
+        wl_display_flush_clients(state->display);
+        size_t used = 0;
+        int done = 0, failed = 0;
+        int last_error = 0;
+        unsigned last_revents = 0;
+        uint64_t deadline = compositor_monotonic_milliseconds() + 1200U;
+        while (!done && !failed &&
+               compositor_monotonic_milliseconds() < deadline) {
+            /* Make sure a partially flushed source connection retries even
+             * while this thread waits for the source's write thread. */
+            wl_display_flush_clients(state->display);
+            struct pollfd input = { .fd = fds[0], .events = POLLIN };
+            int ready = poll(&input, 1, 50);
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready < 0) {
+                last_error = errno;
+                failed = 1;
+                break;
+            }
+            last_revents = (unsigned)input.revents;
+            if (input.revents & POLLNVAL) {
+                failed = 1;
+                break;
+            }
+            if (!ready) continue;
+            if (!(input.revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            for (;;) {
+                if (used + 1U >= capacity) { failed = 1; break; }
+                ssize_t count = read(fds[0], buffer + used,
+                                     capacity - 1U - used);
+                if (count > 0) { used += (size_t)count; continue; }
+                if (!count) { done = 1; break; }
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                last_error = errno;
+                failed = 1;
+                break;
+            }
+        }
+        close(fds[0]);
+        if (done && !failed && used) {
+            printf("%s: source data bytes=%zu revents=0x%x attempt=%u\n",
+                   tag, used, last_revents, attempt + 1U);
+            fflush(stdout);
+            buffer[used] = '\0';
+            *length = used;
+            return 0;
+        }
+        printf("%s: source data attempt=%u failed done=%d failed=%d bytes=%zu revents=0x%x errno=%d\n",
+               tag, attempt + 1U, done, failed, used, last_revents,
+               last_error);
+        fflush(stdout);
+    }
+    printf("%s: cannot read source data after retries\n", tag);
+    fflush(stdout);
+    return -1;
+}
+
+static int desktop_drop_read_uri_list(compositor_state_t *state, char *buffer,
+                                      size_t capacity, size_t *length) {
+    return desktop_read_source_data(state, state ? state->drag_source : NULL,
+                                    OS_FILE_CLIPBOARD_URI_MIME,
+                                    "Desktop file drop", buffer, capacity,
+                                    length);
+}
+
+typedef struct {
+    unsigned moved, copied, skipped, conflicts, failed;
+} desktop_apply_result_t;
+
+/* Shared by the desktop drop target and the desktop clipboard paste.  Both
+ * carry real uri-list paths and use the same no-replace transfer helpers. */
+static void desktop_apply_paths(compositor_state_t *state,
+                                const char *directory,
+                                const os_file_clipboard_path_t *paths,
+                                size_t count, int copy, const char *tag,
+                                desktop_apply_result_t *result) {
+    (void)state;
+    desktop_apply_result_t local = {0};
+    if (!result) result = &local;
+    memset(result, 0, sizeof(*result));
+    struct stat info;
+    int target_writable = stat(directory, &info) == 0 &&
+        S_ISDIR(info.st_mode) && access(directory, W_OK) == 0;
+    for (size_t i = 0; i < count; ++i) {
+        const char *source = paths[i];
+        char destination[OS_FILE_DRAG_PATH_MAX];
+        if (!desktop_drop_source_allowed(source) || !target_writable ||
+            os_file_drag_destination(source, directory, destination,
+                                     sizeof(destination)) != 0) {
+            ++result->failed;
+            continue;
+        }
+        int exists = lstat(destination, &info) == 0;
+        int source_writable = desktop_drop_source_allowed(source);
+        os_file_drag_action_t action = os_file_drag_classify(
+            source, directory, exists, copy, source_writable, target_writable);
+        if (action == OS_FILE_DRAG_ACTION_NO_OP) {
+            ++result->skipped;
+            continue;
+        }
+        if (action == OS_FILE_DRAG_ACTION_CONFLICT) {
+            ++result->conflicts;
+            printf("%s: conflict name=%s\n", tag,
+                   os_file_drag_basename(source));
+            fflush(stdout);
+            continue;
+        }
+        if (action != OS_FILE_DRAG_ACTION_MOVE &&
+            action != OS_FILE_DRAG_ACTION_COPY) {
+            ++result->failed;
+            continue;
+        }
+        int cleanup_failed = 0, source_cleanup_failed = 0;
+        int result_code = action == OS_FILE_DRAG_ACTION_MOVE
+            ? os_file_transfer_move_cancelable(source, destination,
+                    &cleanup_failed, &source_cleanup_failed, NULL)
+            : os_file_transfer_copy_cancelable(source, destination,
+                    &cleanup_failed, NULL);
+        if (result_code == 0) {
+            if (action == OS_FILE_DRAG_ACTION_MOVE) ++result->moved;
+            else ++result->copied;
+            printf("%s: %s %s -> %s\n", tag,
+                   action == OS_FILE_DRAG_ACTION_MOVE ? "moved" : "copied",
+                   source, destination);
+        } else {
+            ++result->failed;
+        }
+        fflush(stdout);
+    }
+    printf("%s: moved=%u copied=%u skipped=%u conflicts=%u failed=%u target=%s\n",
+           tag, result->moved, result->copied, result->skipped,
+           result->conflicts, result->failed, directory);
+    fflush(stdout);
+}
+
+static int desktop_file_drop_finish(compositor_state_t *state) {
+    if (!state) return -1;
+    const char *root = desktop_file_root(desktop_file_volume());
+    if (!root) return -1;
+    char directory[OS_FILE_DRAG_PATH_MAX];
+    snprintf(directory, sizeof(directory), "%s", root);
+    int icon = desktop_icon_slot_at(state, state->pointer_x, state->pointer_y);
+    if (icon >= 0 && state->desktop_file_kinds[icon] == DESKTOP_FILE_DIRECTORY &&
+        desktop_file_name_valid(state->desktop_files.names[icon]))
+        snprintf(directory, sizeof(directory), "%s/%s", root,
+                 state->desktop_files.names[icon]);
+    char *payload = calloc(1, OS_FILE_CLIPBOARD_LIST_PAYLOAD_MAX);
+    os_file_clipboard_path_t *paths = calloc(OS_FILE_CLIPBOARD_LIST_LIMIT,
+                                            sizeof(*paths));
+    size_t length = 0, count = 0;
+    int cut = 0;
+    if (!payload || !paths ||
+        desktop_drop_read_uri_list(state, payload,
+            OS_FILE_CLIPBOARD_LIST_PAYLOAD_MAX, &length) != 0 ||
+        os_file_clipboard_decode_list(payload, length, 0, paths,
+            OS_FILE_CLIPBOARD_LIST_LIMIT, &count, &cut) != 0) {
+        printf("Desktop file drop: invalid file list\n");
+        fflush(stdout);
+        free(payload); free(paths);
+        return -1;
+    }
+    int copy = (state->keyboard_modifiers & 4U) != 0;
+    desktop_apply_result_t result;
+    desktop_apply_paths(state, directory, paths, count, copy,
+                        "Desktop file drop", &result);
+    free(payload);
+    free(paths);
+    (void)desktop_files_refresh(state, 1);
+    render_scene(state);
+    return 0;
+}
+
+/* Desktop clipboard paste.  The File Manager (or any other client) owns the
+ * selection; the compositor requests the real uri-list through the same
+ * wl_data_source.send path used by the drop target and copies/moves the files
+ * into the desktop directory.  A successful cut clears the selection. */
+static int desktop_paste_selection(compositor_state_t *state,
+                                   const char *directory) {
+    if (!state) return -1;
+    data_source_state_t *source = state->selection_source;
+    const char *root = directory ? directory
+                                 : desktop_file_root(desktop_file_volume());
+    int gnome_available = source && source->resource &&
+        data_source_mime_index(source, OS_FILE_CLIPBOARD_GNOME_MIME) >= 0;
+    int uri_available = source && source->resource &&
+        data_source_mime_index(source, OS_FILE_CLIPBOARD_URI_MIME) >= 0;
+    if (!root || (!gnome_available && !uri_available)) {
+        printf("Desktop paste: no file clipboard\n");
+        fflush(stdout);
+        return -1;
+    }
+    char *payload = calloc(1, OS_FILE_CLIPBOARD_LIST_PAYLOAD_MAX);
+    os_file_clipboard_path_t *paths = calloc(OS_FILE_CLIPBOARD_LIST_LIMIT,
+                                            sizeof(*paths));
+    size_t length = 0, count = 0;
+    int cut = 0;
+    if (!payload || !paths) {
+        free(payload); free(paths);
+        return -1;
+    }
+    int gnome = gnome_available;
+    const char *mime = gnome ? OS_FILE_CLIPBOARD_GNOME_MIME
+                             : OS_FILE_CLIPBOARD_URI_MIME;
+    int decoded = desktop_read_source_data(state, source, mime, "Desktop paste",
+                                           payload, OS_FILE_CLIPBOARD_LIST_PAYLOAD_MAX,
+                                           &length) == 0 &&
+        os_file_clipboard_decode_list(payload, length, gnome, paths,
+            OS_FILE_CLIPBOARD_LIST_LIMIT, &count, &cut) == 0;
+    if (!decoded && gnome_available && uri_available) {
+        /* Some clients offer GNOME MIME but only answer the plain URI list. */
+        gnome = 0;
+        cut = 0;
+        decoded = desktop_read_source_data(state, source,
+                OS_FILE_CLIPBOARD_URI_MIME, "Desktop paste", payload,
+                OS_FILE_CLIPBOARD_LIST_PAYLOAD_MAX, &length) == 0 &&
+            os_file_clipboard_decode_list(payload, length, 0, paths,
+                OS_FILE_CLIPBOARD_LIST_LIMIT, &count, &cut) == 0;
+    }
+    if (!decoded) {
+        printf("Desktop paste: invalid file list\n");
+        fflush(stdout);
+        free(payload); free(paths);
+        return -1;
+    }
+    desktop_apply_result_t result;
+    desktop_apply_paths(state, root, paths, count, cut == 0, "Desktop paste",
+                        &result);
+    if (cut && result.moved == count && result.conflicts == 0 &&
+        result.failed == 0 && result.skipped == 0)
+        data_selection_apply(state, NULL, 1);
+    free(payload);
+    free(paths);
+    if (result.moved || result.copied)
+        (void)desktop_files_refresh(state, 1);
+    render_scene(state);
+    return 0;
+}
+
 static void data_drag_drop(compositor_state_t *state) {
     if (!state || !state->drag_active) return;
     data_offer_state_t *offer = state->drag_offer;
     int version_three = state->drag_focus_device &&
         wl_resource_get_version(state->drag_focus_device) >=
             WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION;
+    int desktop_drop = !state->drag_focus && state->drag_source &&
+        state->desktop_settings_persistence_enabled &&
+        state->session_lock.mode == SESSION_LOCK_OPEN &&
+        state->pointer_x >= 0 && state->pointer_y >= 0 &&
+        (uint64_t)state->pointer_x < state->screen.width &&
+        (uint64_t)state->pointer_y <
+            state->screen.height - dock_height((uint32_t)state->screen.height) &&
+        !surface_at(state, state->pointer_x, state->pointer_y);
+    if (desktop_drop) {
+        printf("Desktop file drop: pointer=%d,%d\n",
+               state->pointer_x, state->pointer_y);
+        fflush(stdout);
+        if (state->drag_source->resource &&
+            wl_resource_get_version(state->drag_source->resource) >=
+                WL_DATA_SOURCE_DND_DROP_PERFORMED_SINCE_VERSION)
+            wl_data_source_send_dnd_drop_performed(state->drag_source->resource);
+        if (state->desktop_icon_drag_wayland) {
+            desktop_icon_position_t desired = {
+                state->desktop_icon_drag_x, state->desktop_icon_drag_y
+            };
+            (void)desktop_icon_finish_drag(state,
+                state->desktop_icon_drag_slot, desired);
+            printf("Desktop file drag ended slot=%u\n",
+                   state->desktop_icon_drag_slot);
+            fflush(stdout);
+        }
+        int drop_finished = 1;
+        if (!state->desktop_icon_drag_wayland &&
+            state->drag_source->resource) {
+            if (desktop_file_drop_finish(state) != 0) drop_finished = 0;
+        }
+        if (drop_finished) {
+            if (state->drag_source && state->drag_source->resource &&
+                wl_resource_get_version(state->drag_source->resource) >=
+                    WL_DATA_SOURCE_DND_FINISHED_SINCE_VERSION)
+                wl_data_source_send_dnd_finished(state->drag_source->resource);
+            data_drag_cancel(state, 0);
+        } else {
+            /* The source never delivered a usable uri-list; tell it so it
+             * does not report a successful finish for an empty drop. */
+            data_drag_cancel(state, 1);
+        }
+        pointer_grab_clear_if_idle(state);
+        os_linux_input_event_t reevaluate = {
+            .type = OS_LINUX_INPUT_EVENT_MOUSE_MOTION,
+        };
+        pointer_deliver(state, &reevaluate);
+        return;
+    }
     int accepted = state->drag_focus && state->drag_focus_device &&
         (!state->drag_source ||
          (offer && offer->selected_action !=
@@ -24671,6 +26521,15 @@ static void pointer_deliver(compositor_state_t *state,
             } else render_pointer_update(state);
             return;
         }
+        if (state->dock_menu_open) {
+            int32_t hover = dock_menu_row_at(state, state->pointer_x,
+                                             state->pointer_y);
+            if (hover != state->dock_menu_hover) {
+                state->dock_menu_hover = hover;
+                render_scene(state);
+            } else render_pointer_update(state);
+            return;
+        }
         if (state->desktop_context_open) {
             int32_t hover = desktop_context_row_at(state, state->pointer_x,
                                                    state->pointer_y);
@@ -24722,6 +26581,17 @@ static void pointer_deliver(compositor_state_t *state,
                     state->pointer_x, state->drag_icon->drag_icon_offset_x);
                 state->drag_icon->y = surface_offset_position(
                     state->pointer_y, state->drag_icon->drag_icon_offset_y);
+            }
+            if (state->desktop_icon_drag_wayland) {
+                desktop_icon_workarea_t area;
+                desktop_icon_workarea(state, &area);
+                desktop_icon_position_t preview = desktop_icon_position_clamp(
+                    (desktop_icon_position_t){
+                        state->pointer_x - state->desktop_icon_grab_x,
+                        state->pointer_y - state->desktop_icon_grab_y
+                    }, area);
+                state->desktop_icon_drag_x = preview.x;
+                state->desktop_icon_drag_y = preview.y;
             }
             surface_state_t *drag_hit = surface_at(
                 state, state->pointer_x, state->pointer_y);
@@ -25029,6 +26899,25 @@ static void pointer_deliver(compositor_state_t *state,
             }
             return;
         }
+        if (state->dock_menu_open) {
+            if (event->value && button_bit) {
+                state->pointer_buttons_down |= button_bit;
+                state->pointer_swallow_release_mask |= button_bit;
+                if (is_left_button) {
+                    int row = dock_menu_row_at(state, state->pointer_x,
+                                               state->pointer_y);
+                    if (row >= 0) dock_menu_activate(state, row);
+                    else {
+                        dock_menu_close(state);
+                        render_scene(state);
+                    }
+                } else {
+                    dock_menu_close(state);
+                    render_scene(state);
+                }
+            }
+            return;
+        }
         if (state->desktop_context_open) {
             if (event->value && button_bit) {
                 state->pointer_buttons_down |= button_bit;
@@ -25319,6 +27208,18 @@ static void pointer_deliver(compositor_state_t *state,
             if (activate)
                 window_decoration_button_activate(
                     state, pressed_surface, pressed_action);
+            render_scene(state);
+            return;
+        }
+        if (is_right_button && event->value && desktop_dock_visible(state) &&
+            state->pointer_y >= (int32_t)(state->screen.height -
+                dock_height((uint32_t)state->screen.height))) {
+            if (button_bit) state->pointer_buttons_down |= button_bit;
+            state->pointer_swallow_release_mask |= button_bit;
+            state->dock_pointer_grab = 1;
+            dock_item_t item;
+            if (dock_item_at(state, state->pointer_x, state->pointer_y, &item))
+                dock_menu_show(state, &item);
             render_scene(state);
             return;
         }
@@ -27073,6 +28974,83 @@ notification_post_done:     ;
                         fflush(stdout);
                     }
                 }
+            } else if (operation == OS_DESKTOP_OP_GET_ACCOUNT_STATE) {
+                if (request.data[1] || request.data[2] ||
+                    request.cap_handle >= 0 || request.cap_rights ||
+                    request.reserved) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (!state->account_known) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->account.flags |
+                        ((uint64_t)(state->account_persistent ? 1U : 0U) << 16);
+                    reply.data[2] = state->account.session_lock_seconds;
+                }
+            } else if (operation == OS_DESKTOP_OP_SET_ACCOUNT_AUTOLOGIN) {
+                if (request.data[1] > 1U || request.data[2] ||
+                    request.cap_handle >= 0 || request.cap_rights ||
+                    request.reserved) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (!state->account_known ||
+                           !state->account_persistent) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    uint32_t previous = state->account.flags;
+                    if (request.data[1])
+                        state->account.flags |=
+                            OS_USER_ACCOUNT_FLAG_AUTOLOGIN;
+                    else
+                        state->account.flags &=
+                            ~OS_USER_ACCOUNT_FLAG_AUTOLOGIN;
+                    if (system_account_store(state) != 0) {
+                        state->account.flags = previous;
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = (state->account.flags &
+                            OS_USER_ACCOUNT_FLAG_AUTOLOGIN) ? 1U : 0U;
+                        printf("Settings: automatic sign-in %s\n",
+                            request.data[1] ? "enabled" : "disabled");
+                        fflush(stdout);
+                    }
+                }
+            } else if (operation == OS_DESKTOP_OP_REQUEST_POWER) {
+                if (request.data[1] > OS_DESKTOP_POWER_OFF ||
+                    request.data[2] || request.cap_handle >= 0 ||
+                    request.cap_rights || request.reserved) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (request.data[1] == OS_DESKTOP_POWER_SIGN_OUT) {
+                    if (state->session_lock.mode != SESSION_LOCK_OPEN) {
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        session_lock_enter(state, 0);
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = OS_DESKTOP_POWER_SIGN_OUT;
+                        puts("Desktop Session: sign out requested; session locked");
+                        fflush(stdout);
+                    }
+                } else if (state->pending_power_action >= 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    int restart = request.data[1] == OS_DESKTOP_POWER_RESTART;
+                    state->pending_power_action = restart ? 0 : 1;
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = request.data[1];
+                    puts(restart
+                        ? "Desktop Session: restart requested by Settings"
+                        : "Desktop Session: power off requested by Settings");
+                    fflush(stdout);
+                }
             } else if (operation == OS_DESKTOP_OP_GET_ACCENT ||
                        operation == OS_DESKTOP_OP_SET_ACCENT) {
                 int set = operation == OS_DESKTOP_OP_SET_ACCENT;
@@ -27536,6 +29514,50 @@ notification_post_done:     ;
                            g_os_desktop_languages[state->input_language]
                                .keyboard_label);
                     fflush(stdout);
+                }
+            } else if (operation == OS_DESKTOP_OP_GET_IME_PREFERENCES ||
+                       operation == OS_DESKTOP_OP_SET_IME_PREFERENCES ||
+                       operation == OS_DESKTOP_OP_CLEAR_IME_USER_DICTIONARY) {
+                if (request.cap_flags != 0 || request.cap_handle >= 0 ||
+                    request.cap_rights != 0 || request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (operation == OS_DESKTOP_OP_GET_IME_PREFERENCES) {
+                    if (request.data[1] != 0 || request.data[2] != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = state->ime_page_size |
+                            (state->ime_prefs_flags << 8);
+                        reply.data[2] = desktop_ime_user_dictionary_count();
+                    }
+                } else if (operation == OS_DESKTOP_OP_SET_IME_PREFERENCES) {
+                    uint32_t packed = (uint32_t)request.data[1];
+                    if (request.data[2] != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                    } else if (desktop_ime_preferences_apply(
+                                   state, packed & 0xFFU,
+                                   (packed >> 8) & 0xFFU) != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = state->ime_page_size |
+                            (state->ime_prefs_flags << 8);
+                        reply.data[2] = desktop_ime_user_dictionary_count();
+                    }
+                } else {
+                    if (request.data[1] != 0 || request.data[2] != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                    } else if (desktop_ime_user_dictionary_clear(state) != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = state->ime_page_size |
+                            (state->ime_prefs_flags << 8);
+                        reply.data[2] = desktop_ime_user_dictionary_count();
+                    }
                 }
             } else if (operation == OS_DESKTOP_OP_GET_KEYBOARD_REPEAT &&
                        request.data[1] == 0 && request.data[2] == 0) {
@@ -28097,6 +30119,18 @@ desktop_launch_app_done:
                           (uint64_t)request.cap_handle,
                           OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
                               OS_LINUX_CAP_GRANT);
+        /* Real power actions execute only after the Settings reply is sent. */
+        if (reply_rc == 0 && state->pending_power_action >= 0) {
+            int action = state->pending_power_action;
+            state->pending_power_action = -1;
+            system_account_info_write(state);
+            puts(action == 0 ? "Desktop Session: restarting now"
+                             : "Desktop Session: powering off now");
+            fflush(stdout);
+            (void)syscall(OS_LINUX_SYS_SYSTEM_POWER,
+                action == 0 ? OS_LINUX_SYSTEM_POWER_RESTART
+                            : OS_LINUX_SYSTEM_POWER_OFF, 0, 0);
+        }
     }
 }
 
@@ -39925,10 +41959,31 @@ int main(int argc, char **argv) {
     g_compositor.pointer_settings_smoke_enabled = pointer_settings_smoke;
     g_compositor.show_dock = standalone;
     g_compositor.dmabuf_smoke = !standalone;
+    g_compositor.pending_power_action = -1;
     g_compositor.desktop_settings_persistence_enabled = standalone;
     desktop_shortcut_defaults(&g_compositor.shortcuts);
     if (standalone) {
         session_lock_load(&g_compositor);
+        /* Boot health: the kernel already counted this attempt.  A recovery
+         * flag opens the menu before any client can receive input; otherwise
+         * an account that needs no login marks the boot successful now. */
+        int boot_loaded = system_boot_load_state(&g_compositor);
+        if (boot_loaded &&
+            (g_compositor.system_boot.flags &
+             OS_SYSTEM_BOOT_FLAG_SAFE_MODE))
+            puts("Desktop safe mode: optional autostart disabled for this boot");
+        if (boot_loaded &&
+            (g_compositor.system_boot.flags &
+             OS_SYSTEM_BOOT_FLAG_RECOVERY_REQUESTED)) {
+            system_boot_enter_recovery(&g_compositor,
+                g_compositor.system_boot.update_state ==
+                        OS_SYSTEM_UPDATE_ROLLED_BACK
+                    ? "update rolled back after failed verification"
+                    : "recovery requested after an unfinished boot or update");
+        } else if (!g_compositor.account_signin_blocked &&
+                   g_compositor.session_lock.mode == SESSION_LOCK_OPEN) {
+            system_boot_mark_ready(&g_compositor);
+        }
         int icons_status = desktop_icons_load(&g_compositor);
         if (icons_status > 0) {
             (void)desktop_installed_catalog_refresh(&g_compositor);
@@ -39969,6 +42024,8 @@ int main(int argc, char **argv) {
                 ++slot;
             if (slot < DESKTOP_ICON_SLOTS) {
                 next.entries[slot] = OS_APP_ENTRY_SETTINGS;
+                next.pos_x[slot] = DESKTOP_ICON_POSITION_UNSET;
+                next.pos_y[slot] = DESKTOP_ICON_POSITION_UNSET;
                 if (desktop_icon_seal(&next) == 0) {
                     int committed = desktop_icons_commit(&g_compositor, &next);
                     if (committed != 0) g_compositor.desktop_icons = next;
@@ -40025,6 +42082,7 @@ int main(int argc, char **argv) {
         } else if (config_status < 0) {
             printf("Wayland desktop settings invalid; using defaults\n");
         }
+        desktop_input_language_prepare_directories();
         int language_status = desktop_input_language_load(&g_compositor);
         if (language_status >= 0) {
             printf("Input language %s: %s (%s)\n",
@@ -40034,6 +42092,14 @@ int main(int argc, char **argv) {
                        .keyboard_label);
         } else {
             puts("Input language preference unavailable; using keyboard layout");
+        }
+        int ime_prefs_status = desktop_ime_preferences_load(&g_compositor);
+        if (ime_prefs_status >= 0) {
+            printf("IME preferences %s: page=%u flags=%u\n",
+                   ime_prefs_status > 0 ? "restored" : "initialized",
+                   g_compositor.ime_page_size, g_compositor.ime_prefs_flags);
+        } else {
+            puts("IME preferences unavailable; using defaults");
         }
         int dwm_theme_status = desktop_dwm_theme_load(&g_compositor);
         if (dwm_theme_status == 0)
@@ -40125,6 +42191,13 @@ int main(int argc, char **argv) {
         ? (uint32_t)screen->width : WL_DEMO_MAX_WIDTH;
     g_compositor.buffer_height = screen->height < WL_DEMO_MAX_HEIGHT
         ? (uint32_t)screen->height : WL_DEMO_MAX_HEIGHT;
+    /* Restored icons can now be resolved against the real output geometry:
+     * legacy layouts get grid defaults, free positions are clamped and
+     * overlapping saved positions are separated before the first frame. */
+    if (standalone) {
+        desktop_icon_positions_resolve_state(&g_compositor);
+        desktop_icon_positions_report(&g_compositor);
+    }
     if (!standalone && (run_wayland_epoll_mode_smoke() != 0 ||
                         run_wayland_signal_source_smoke() != 0)) {
         free(g_compositor.scene_pixels);

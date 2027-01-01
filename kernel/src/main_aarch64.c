@@ -32,6 +32,7 @@
 #include "storage/tmpfs_vfs.h"
 #include "storage/vfs.h"
 #include "storage/storage_smp_selftest.h"
+#include "storage/system_boot.h"
 #include "arch/aarch64/fdt.h"
 #include "arch/aarch64/pci.h"
 #include "arch/aarch64/acpi.h"
@@ -1525,6 +1526,8 @@ void kmain(void) {
             AARCH64_NVME_BLOCK_MANIFEST_ID) != 0)
         kprintf("storage: AArch64 NVMe manifest unavailable; skipping /data\n");
     mount_aarch64_persistent_data();
+    /* Count this boot before the desktop can be started. */
+    system_boot_note_start();
     vfs_seal_mounts();
     kprintf("storage: AArch64 VFS mount table sealed after boot storage discovery\n");
     thread_t *spin = thread_create("spinner", spinner, 0);

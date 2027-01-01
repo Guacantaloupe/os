@@ -9,11 +9,13 @@
  * exactly the 43 locales requested for the international input feature.  The
  * order is stable and is used as the persisted selection ID.
  *
- * The five IME entries describe built-in, basic engines.  They are deliberately
- * labelled "(built-in basic)" and are not presented as Microsoft's proprietary
- * IMEs or dictionaries.  Text committed by these engines is ordinary UTF-8;
- * dictionary coverage is intentionally small and lives in
- * desktop_input_engine.h.
+ * The five IME entries describe open-data engines.  Their labels name the
+ * data source; they are not presented as Microsoft's proprietary IMEs or
+ * dictionaries.  Text committed by these engines is ordinary UTF-8.  The
+ * compact dictionaries and the popup fallback font are generated from the
+ * open lexical data in scripts/build-ime-dictionaries.py and staged under
+ * /data/system/ime.  The small inline tables in desktop_input_engine.h are
+ * only a fallback for hosts that do not load the data files.
  */
 
 #include <stddef.h>
@@ -63,10 +65,10 @@ static const os_desktop_language_entry_t g_os_desktop_languages[] = {
       "Spanish (Catalan)", "Latin", OS_DESKTOP_INPUT_KIND_KEYBOARD,
       OS_DESKTOP_KEYBOARD_LAYOUT_CATALAN, OS_DESKTOP_IME_ENGINE_NONE },
     { "zh-CN", "Chinese (Simplified, China)", "简体中文",
-      "Pinyin (built-in basic)", "Chinese", OS_DESKTOP_INPUT_KIND_IME,
+      "Pinyin (open dictionary)", "Chinese", OS_DESKTOP_INPUT_KIND_IME,
       OS_DESKTOP_KEYBOARD_LAYOUT_US, OS_DESKTOP_IME_ENGINE_PINYIN },
     { "zh-TW", "Chinese (Traditional, Taiwan)", "繁體中文",
-      "Zhuyin (built-in basic)", "Chinese", OS_DESKTOP_INPUT_KIND_IME,
+      "Zhuyin (open dictionary)", "Chinese", OS_DESKTOP_INPUT_KIND_IME,
       OS_DESKTOP_KEYBOARD_LAYOUT_US, OS_DESKTOP_IME_ENGINE_ZHUYIN },
     { "hr-HR", "Croatian (Croatia)", "hrvatski",
       "Croatian", "Latin", OS_DESKTOP_INPUT_KIND_KEYBOARD,
@@ -120,10 +122,10 @@ static const os_desktop_language_entry_t g_os_desktop_languages[] = {
       "Italian", "Latin", OS_DESKTOP_INPUT_KIND_KEYBOARD,
       OS_DESKTOP_KEYBOARD_LAYOUT_ITALIAN, OS_DESKTOP_IME_ENGINE_NONE },
     { "ja-JP", "Japanese (Japan)", "日本語",
-      "Japanese Romaji (built-in basic)", "Japanese", OS_DESKTOP_INPUT_KIND_IME,
+      "Japanese Romaji (EDICT2)", "Japanese", OS_DESKTOP_INPUT_KIND_IME,
       OS_DESKTOP_KEYBOARD_LAYOUT_US, OS_DESKTOP_IME_ENGINE_JAPANESE },
     { "ko-KR", "Korean (Korea)", "한국어",
-      "Korean 2-Beolsik (built-in basic)", "Korean", OS_DESKTOP_INPUT_KIND_IME,
+      "Korean 2-Beolsik (word list)", "Korean", OS_DESKTOP_INPUT_KIND_IME,
       OS_DESKTOP_KEYBOARD_LAYOUT_US, OS_DESKTOP_IME_ENGINE_HANGUL },
     { "lv-LV", "Latvian (Latvia)", "latviešu",
       "Latvian", "Latin", OS_DESKTOP_INPUT_KIND_KEYBOARD,
@@ -177,7 +179,7 @@ static const os_desktop_language_entry_t g_os_desktop_languages[] = {
       "Ukrainian (Enhanced)", "Cyrillic", OS_DESKTOP_INPUT_KIND_KEYBOARD,
       OS_DESKTOP_KEYBOARD_LAYOUT_UKRAINIAN, OS_DESKTOP_IME_ENGINE_NONE },
     { "vi-VN", "Vietnamese (Vietnam)", "Tiếng Việt",
-      "Vietnamese Telex (built-in basic)", "Latin", OS_DESKTOP_INPUT_KIND_IME,
+      "Vietnamese Telex (word list)", "Latin", OS_DESKTOP_INPUT_KIND_IME,
       OS_DESKTOP_KEYBOARD_LAYOUT_US, OS_DESKTOP_IME_ENGINE_TELEX },
 };
 

@@ -24,11 +24,13 @@
 #include "../include/abi/linux_ipc.h"
 #include "../include/abi/linux_display.h"
 #include "../include/abi/app_manager.h"
+#include "../include/abi/user_account.h"
 #include "../include/abi/process_metrics.h"
 #include "process_metrics_format.h"
 #include "process_metrics_snapshot.h"
 #include "../include/abi/desktop_session.h"
 #include "../include/abi/desktop_language.h"
+#include "../include/abi/desktop_ime_preferences.h"
 #include "../include/abi/desktop_shortcut.h"
 #include "../include/abi/audio_output.h"
 #include "../include/abi/driver_manager_service.h"
@@ -40,9 +42,11 @@
 #include "desktop_file_transfer.h"
 #include "desktop_file_trash.h"
 #include "desktop_file_clipboard.h"
+#include "desktop_file_drag.h"
 #include "desktop_file_selection.h"
 #include "desktop_file_location.h"
 #include "desktop_file_icons.h"
+#include "desktop_context_menu.h"
 #include "desktop_file_properties.h"
 #include "desktop_data_handlers.h"
 #include "desktop_accent.h"
@@ -216,8 +220,26 @@ struct welcome_app {
     struct wl_data_device_manager *clipboard_manager;
     struct wl_data_device *clipboard_device;
     struct wl_data_source *clipboard_source;
+    struct wl_data_source *file_drag_source;
     struct wl_data_offer *file_clipboard_pending_offer;
     struct wl_data_offer *file_clipboard_offer;
+    struct wl_data_offer *file_drag_offer;
+    int file_drag_active;
+    int file_drag_press_valid;
+    int32_t file_drag_press_x, file_drag_press_y;
+    uint32_t file_drag_press_serial;
+    uint32_t file_drag_enter_serial;
+    int32_t file_drag_x, file_drag_y;
+    uint32_t file_drag_action;
+    unsigned file_drag_offer_types;
+    os_file_clipboard_path_t *file_drag_paths;
+    size_t file_drag_count;
+    int file_drag_receive;
+    int file_drag_receive_move;
+    int file_drag_pending_finish;
+    struct wl_data_offer *file_drag_finish_offer;
+    int file_clipboard_receive_drag;
+    uint64_t file_drag_last_ms;
     unsigned file_clipboard_pending_types;
     unsigned file_clipboard_types;
     uint32_t file_clipboard_input_serial;
@@ -281,6 +303,8 @@ struct welcome_app {
     uint32_t file_manager_category;
     uint32_t file_manager_modern_scroll;
     uint32_t file_manager_modern_nav_scroll;
+    int file_manager_menu_sidebar;
+    uint32_t file_manager_menu_place;
     int clock_mode;
     int task_manager_mode;
     int terminal_mode;
@@ -368,6 +392,10 @@ struct welcome_app {
     uint32_t input_language_pending;
     char language_query[32];
     int language_search_active;
+    int ime_preferences_known;
+    uint32_t ime_page_size;
+    uint32_t ime_preferences_flags;
+    uint32_t ime_user_dictionary_count;
     uint32_t keyboard_repeat_rate_hz;
     uint32_t keyboard_repeat_delay_ms;
     uint32_t pointer_speed_percent;
@@ -394,6 +422,13 @@ struct welcome_app {
     int dwm_dark_known;
     uint32_t session_lock_state;
     int session_lock_known;
+    /* Single local account projection (no secrets). */
+    int account_info_known;
+    int account_state_known;
+    uint32_t account_flags;
+    char account_username[OS_USER_ACCOUNT_USERNAME_MAX];
+    char account_display_name[OS_USER_ACCOUNT_DISPLAY_NAME_MAX];
+    uint32_t power_confirm_action;
     uint32_t time_format;
     int time_format_known;
     uint64_t display_output_ref;
@@ -503,6 +538,10 @@ struct welcome_app {
 static int welcome_settings_clipboard_roundtrip_test(welcome_app_t *app);
 static int welcome_settings_receive_external_clipboard(welcome_app_t *app);
 static void welcome_present(welcome_app_t *app);
+static int welcome_file_manager_drop_resolve(welcome_app_t *app, int32_t x,
+                                             int32_t y, char *path,
+                                             size_t capacity,
+                                             const char **label);
 static void welcome_text_input_send_state(welcome_app_t *app, int enabled);
 static char welcome_key_character(uint32_t key, int shifted, int caps);
 
@@ -1402,12 +1441,18 @@ static void welcome_file_clipboard_send(void *data, struct wl_data_source *sourc
     int gnome = mime_type && !strcmp(mime_type, OS_FILE_CLIPBOARD_GNOME_MIME);
     int uri = mime_type && !strcmp(mime_type, OS_FILE_CLIPBOARD_URI_MIME);
     if (fd < 0) return;
-    size_t capacity = app && app->file_manager_transfer_count <= OS_FILE_CLIPBOARD_LIST_LIMIT
-        ? app->file_manager_transfer_count * OS_FILE_CLIPBOARD_PAYLOAD_MAX : 0;
+    int drag = app && source == app->file_drag_source;
+    const os_file_clipboard_path_t *paths = drag
+        ? app->file_drag_paths : (app ? app->file_manager_transfer_paths : NULL);
+    size_t count = drag ? app->file_drag_count
+        : (app ? app->file_manager_transfer_count : 0);
+    int cut = drag ? 0 : (app ? app->file_manager_transfer_cut : 0);
+    size_t capacity = app && count <= OS_FILE_CLIPBOARD_LIST_LIMIT
+        ? count * OS_FILE_CLIPBOARD_PAYLOAD_MAX : 0;
     welcome_clipboard_write_t *job = capacity ? malloc(sizeof(*job) + capacity) : NULL;
-    if (!job || !app || source != app->clipboard_source || (!gnome && !uri) ||
-        os_file_clipboard_encode_list(app->file_manager_transfer_paths,
-            app->file_manager_transfer_count, app->file_manager_transfer_cut, gnome,
+    if (!job || !app || (source != app->clipboard_source && !drag) ||
+        (!gnome && !uri) ||
+        os_file_clipboard_encode_list(paths, count, cut, gnome,
             job->payload, capacity, &job->length) != 0) {
         free(job);
         close(fd);
@@ -1430,25 +1475,103 @@ static const struct wl_data_source_listener welcome_file_clipboard_source_listen
     .action = welcome_clipboard_provider_action,
 };
 
+static void welcome_file_drag_source_target(void *data,
+        struct wl_data_source *source, const char *mime_type) {
+    (void)data;
+    (void)source;
+    (void)mime_type;
+}
+
+static void welcome_file_drag_source_cleanup(welcome_app_t *app,
+        struct wl_data_source *source, const char *reason) {
+    if (!app) return;
+    if (source && source == app->file_drag_source) {
+        app->file_drag_source = NULL;
+        wl_data_source_destroy(source);
+    }
+    free(app->file_drag_paths);
+    app->file_drag_paths = NULL;
+    app->file_drag_count = 0;
+    app->file_drag_press_valid = 0;
+    app->file_drag_active = app->file_drag_offer != NULL;
+    if (app->file_manager_mode) {
+        (void)welcome_file_manager_refresh(app);
+        printf("File Manager: drag %s\n", reason);
+        fflush(stdout);
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 !strcmp(reason, "finished") ? "DRAG FINISHED" :
+                 "DRAG CANCELLED");
+    }
+    welcome_present(app);
+}
+
+static void welcome_file_drag_source_cancelled(void *data,
+        struct wl_data_source *source) {
+    welcome_app_t *app = data;
+    if (!app || source != app->file_drag_source) return;
+    welcome_file_drag_source_cleanup(app, source, "cancelled");
+}
+
+static void welcome_file_drag_source_drop_performed(void *data,
+        struct wl_data_source *source) {
+    welcome_app_t *app = data;
+    if (app && source == app->file_drag_source)
+        printf("File Manager: drag drop performed\n");
+}
+
+static void welcome_file_drag_source_dnd_finished(void *data,
+        struct wl_data_source *source) {
+    welcome_app_t *app = data;
+    if (!app || source != app->file_drag_source) return;
+    welcome_file_drag_source_cleanup(app, source, "finished");
+}
+
+static void welcome_file_drag_source_action(void *data,
+        struct wl_data_source *source, uint32_t action) {
+    welcome_app_t *app = data;
+    if (app && source == app->file_drag_source)
+        app->file_drag_action = action;
+}
+
+static const struct wl_data_source_listener welcome_file_drag_source_listener = {
+    .target = welcome_file_drag_source_target,
+    .send = welcome_file_clipboard_send,
+    .cancelled = welcome_file_drag_source_cancelled,
+    .dnd_drop_performed = welcome_file_drag_source_drop_performed,
+    .dnd_finished = welcome_file_drag_source_dnd_finished,
+    .action = welcome_file_drag_source_action,
+};
+
 static void welcome_file_clipboard_offer_mime(void *data,
         struct wl_data_offer *offer, const char *mime_type) {
     welcome_app_t *app = data;
-    if (!app || !mime_type || offer != app->file_clipboard_pending_offer) return;
+    if (!app || !mime_type ||
+        (offer != app->file_clipboard_pending_offer &&
+         offer != app->file_drag_offer)) return;
     if (!strcmp(mime_type, OS_FILE_CLIPBOARD_GNOME_MIME))
         app->file_clipboard_pending_types |= FILE_CLIPBOARD_GNOME;
     if (!strcmp(mime_type, OS_FILE_CLIPBOARD_URI_MIME))
         app->file_clipboard_pending_types |= FILE_CLIPBOARD_URI;
 }
 
-static void welcome_file_clipboard_offer_actions(void *data,
+static void welcome_file_clipboard_offer_source_actions(void *data,
         struct wl_data_offer *offer, uint32_t actions) {
     (void)data; (void)offer; (void)actions;
 }
 
+static void welcome_file_clipboard_offer_action(void *data,
+        struct wl_data_offer *offer, uint32_t action) {
+    welcome_app_t *app = data;
+    if (!app) return;
+    if (offer == app->file_drag_offer ||
+        offer == app->file_clipboard_pending_offer)
+        app->file_drag_action = action;
+}
+
 static const struct wl_data_offer_listener welcome_file_clipboard_offer_listener = {
     .offer = welcome_file_clipboard_offer_mime,
-    .source_actions = welcome_file_clipboard_offer_actions,
-    .action = welcome_file_clipboard_offer_actions,
+    .source_actions = welcome_file_clipboard_offer_source_actions,
+    .action = welcome_file_clipboard_offer_action,
 };
 
 static void welcome_file_clipboard_data_offer(void *data,
@@ -1466,27 +1589,138 @@ static void welcome_file_clipboard_data_offer(void *data,
     }
 }
 
+static int welcome_file_drag_has_uri(const welcome_app_t *app) {
+    return app && app->file_drag_offer &&
+        (app->file_drag_offer_types & FILE_CLIPBOARD_URI) != 0;
+}
+
+static void welcome_file_manager_drag_present(welcome_app_t *app) {
+    if (app && app->file_manager_mode && app->file_manager_modern_ui)
+        welcome_present(app);
+}
+
 static void welcome_file_clipboard_enter(void *data, struct wl_data_device *device,
         uint32_t serial, struct wl_surface *surface, wl_fixed_t x, wl_fixed_t y,
         struct wl_data_offer *offer) {
     welcome_app_t *app = data;
-    if (offer) wl_data_offer_destroy(offer);
-    if (app->file_clipboard_pending_offer == offer)
-        app->file_clipboard_pending_offer = NULL;
-    (void)device; (void)serial; (void)surface; (void)x; (void)y;
+    (void)device; (void)surface;
+    app->file_drag_enter_serial = serial;
+    app->file_drag_x = wl_fixed_to_int(x);
+    app->file_drag_y = wl_fixed_to_int(y);
+    if (offer) {
+        if (app->file_drag_offer && app->file_drag_offer != offer)
+            wl_data_offer_destroy(app->file_drag_offer);
+        app->file_drag_offer = offer;
+        if (app->file_clipboard_pending_offer == offer) {
+            app->file_drag_offer_types = app->file_clipboard_pending_types;
+            app->file_clipboard_pending_offer = NULL;
+            app->file_clipboard_pending_types = 0;
+        }
+        if (welcome_file_drag_has_uri(app)) {
+            uint32_t preferred = (app->control_down
+                ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY
+                : WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+            wl_data_offer_set_actions(offer,
+                WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE |
+                WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY, preferred);
+            wl_data_offer_accept(offer, serial, OS_FILE_CLIPBOARD_URI_MIME);
+        }
+    }
+    app->file_drag_active = 1;
+    welcome_file_manager_drag_present(app);
 }
 
 static void welcome_file_clipboard_leave(void *data, struct wl_data_device *device) {
-    (void)data; (void)device;
+    welcome_app_t *app = data;
+    (void)device;
+    if (app->file_drag_offer) {
+        wl_data_offer_destroy(app->file_drag_offer);
+        app->file_drag_offer = NULL;
+    }
+    app->file_drag_x = -1;
+    app->file_drag_y = -1;
+    app->file_drag_offer_types = 0;
+    if (!app->file_drag_source) app->file_drag_active = 0;
+    welcome_file_manager_drag_present(app);
 }
 
 static void welcome_file_clipboard_motion(void *data, struct wl_data_device *device,
         uint32_t time, wl_fixed_t x, wl_fixed_t y) {
-    (void)data; (void)device; (void)time; (void)x; (void)y;
+    welcome_app_t *app = data;
+    (void)device; (void)time;
+    int32_t px = wl_fixed_to_int(x), py = wl_fixed_to_int(y);
+    int changed = px != app->file_drag_x || py != app->file_drag_y;
+    app->file_drag_x = px;
+    app->file_drag_y = py;
+    if (welcome_file_drag_has_uri(app)) {
+        uint32_t preferred = (app->control_down
+            ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY
+            : WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+        wl_data_offer_set_actions(app->file_drag_offer,
+            WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE |
+            WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY, preferred);
+        wl_data_offer_accept(app->file_drag_offer, app->file_drag_enter_serial,
+                             OS_FILE_CLIPBOARD_URI_MIME);
+    }
+    if (changed) welcome_file_manager_drag_present(app);
 }
 
 static void welcome_file_clipboard_drop(void *data, struct wl_data_device *device) {
-    (void)data; (void)device;
+    welcome_app_t *app = data;
+    (void)device;
+    struct wl_data_offer *offer = app->file_drag_offer;
+    if (!offer) return;
+    char destination[FILE_MANAGER_PATH_LIMIT];
+    const char *label = NULL;
+    if (!welcome_file_drag_has_uri(app) ||
+        welcome_file_manager_drop_resolve(app, app->file_drag_x,
+            app->file_drag_y, destination, sizeof(destination), &label) != 0) {
+        printf("File Manager: drag drop rejected at=%d,%d\n",
+               app->file_drag_x, app->file_drag_y);
+        fflush(stdout);
+        wl_data_offer_destroy(offer);
+        app->file_drag_offer = NULL;
+        app->file_drag_active = app->file_drag_source != NULL;
+        welcome_present(app);
+        return;
+    }
+    if (app->file_clipboard_read_fd >= 0) {
+        printf("File Manager: drag drop ignored, clipboard read busy\n");
+        fflush(stdout);
+        return;
+    }
+    if (!app->file_clipboard_buffer)
+        app->file_clipboard_buffer = malloc(OS_FILE_CLIPBOARD_LIST_PAYLOAD_MAX);
+    int fds[2];
+    if (!app->file_clipboard_buffer ||
+        pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DRAG DROP UNAVAILABLE");
+        wl_data_offer_destroy(offer);
+        app->file_drag_offer = NULL;
+        app->file_drag_active = app->file_drag_source != NULL;
+        welcome_present(app);
+        return;
+    }
+    app->file_clipboard_receive_gnome = 0;
+    app->file_clipboard_receive_drag = 1;
+    app->file_clipboard_read_fd = fds[0];
+    app->file_clipboard_received = 0;
+    app->file_clipboard_deadline = welcome_file_clipboard_now() + 5000U;
+    snprintf(app->file_clipboard_destination,
+             sizeof(app->file_clipboard_destination), "%s", destination);
+    app->file_drag_receive_move =
+        app->file_drag_action != WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
+    app->file_drag_finish_offer = offer;
+    app->file_drag_offer = NULL;
+    wl_data_offer_receive(offer, OS_FILE_CLIPBOARD_URI_MIME, fds[1]);
+    close(fds[1]);
+    printf("File Manager: drag drop requesting files target=%s (%s) action=%s\n",
+           destination, label ? label : "current",
+           app->file_drag_receive_move ? "move" : "copy");
+    fflush(stdout);
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "READING DRAG DATA");
+    welcome_present(app);
 }
 
 static void welcome_file_clipboard_selection(void *data,
@@ -1551,6 +1785,59 @@ static int welcome_file_clipboard_publish(welcome_app_t *app,
     wl_data_device_set_selection(app->clipboard_device, source, app->file_clipboard_input_serial);
     if (old) wl_data_source_destroy(old);
     app->clipboard_selection_published = 1;
+    return 0;
+}
+
+/* Start a real data-device drag for the selected entries.  The compositor
+ * routes it to another File Manager window (drop target), to the desktop
+ * (the compositor itself receives the uri-list), or cancels it. */
+static int welcome_file_manager_drag_begin(welcome_app_t *app, uint32_t serial) {
+    if (!app || !app->file_manager_mode || !app->clipboard_manager ||
+        !app->clipboard_device || !app->surface || !serial ||
+        app->file_drag_active || app->file_manager_action ||
+        welcome_file_manager_in_trash(app)) return -1;
+    size_t count = os_file_selection_count(&app->file_selection);
+    if (!count || count > OS_FILE_CLIPBOARD_LIST_LIMIT) return -1;
+    os_file_clipboard_path_t *paths = calloc(count, sizeof(*paths));
+    if (!paths) return -1;
+    size_t n = 0;
+    for (uint32_t i = 0; i < app->file_manager_entry_count; ++i) {
+        if (!os_file_selection_contains(&app->file_selection, i)) continue;
+        if (n >= count ||
+            welcome_file_manager_join(app, app->file_manager_entries[i].name,
+                                      paths[n], sizeof(paths[n])) != 0) {
+            free(paths);
+            return -1;
+        }
+        ++n;
+    }
+    if (!n) { free(paths); return -1; }
+    struct wl_data_source *source =
+        wl_data_device_manager_create_data_source(app->clipboard_manager);
+    if (!source) { free(paths); return -1; }
+    if (wl_data_source_add_listener(source, &welcome_file_drag_source_listener,
+                                    app) != 0) {
+        wl_data_source_destroy(source);
+        free(paths);
+        return -1;
+    }
+    wl_data_source_offer(source, OS_FILE_CLIPBOARD_GNOME_MIME);
+    wl_data_source_offer(source, OS_FILE_CLIPBOARD_URI_MIME);
+    wl_data_source_set_actions(source, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE |
+                                       WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+    free(app->file_drag_paths);
+    app->file_drag_paths = paths;
+    app->file_drag_count = n;
+    app->file_drag_source = source;
+    app->file_drag_action = 0;
+    app->file_drag_active = 1;
+    app->file_drag_press_valid = 0;
+    wl_data_device_start_drag(app->clipboard_device, source, app->surface,
+                              NULL, serial);
+    printf("File Manager: drag started count=%zu path=%s\n", n, paths[0]);
+    fflush(stdout);
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "DRAGGING %zu ITEM%s", n, n == 1 ? "" : "S");
     return 0;
 }
 
@@ -1795,18 +2082,95 @@ static void welcome_file_clipboard_read(welcome_app_t *app, short events) {
     os_file_clipboard_path_t *paths = calloc(OS_FILE_CLIPBOARD_LIST_LIMIT, sizeof(*paths));
     size_t count = 0;
     int cut = 0;
-    if (!done || failed || !paths || os_file_clipboard_decode_list(app->file_clipboard_buffer,
+    int drag = app->file_clipboard_receive_drag;
+    struct wl_data_offer *drag_offer = app->file_drag_finish_offer;
+    app->file_clipboard_receive_drag = 0;
+    app->file_drag_finish_offer = NULL;
+    int decoded = done && !failed && paths &&
+        os_file_clipboard_decode_list(app->file_clipboard_buffer,
             app->file_clipboard_received, app->file_clipboard_receive_gnome,
-            paths, OS_FILE_CLIPBOARD_LIST_LIMIT, &count, &cut) != 0) {
+            paths, OS_FILE_CLIPBOARD_LIST_LIMIT, &count, &cut) == 0;
+    if (drag && decoded) cut = app->file_drag_receive_move;
+    if (!decoded) {
         snprintf(app->desktop_status, sizeof(app->desktop_status), "INVALID FILE CLIPBOARD");
-        printf("File Manager: clipboard read failed done=%d error=%d bytes=%zu gnome=%d\n",
-               done, failed, app->file_clipboard_received, app->file_clipboard_receive_gnome);
+        printf("File Manager: %s read failed done=%d error=%d bytes=%zu gnome=%d\n",
+               drag ? "drag" : "clipboard", done, failed,
+               app->file_clipboard_received, app->file_clipboard_receive_gnome);
         fflush(stdout);
     } else {
-        printf("File Manager: clipboard decoded count=%zu cut=%d\n", count, cut);
+        printf("File Manager: %s decoded count=%zu cut=%d target=%s\n",
+               drag ? "drag" : "clipboard", count, cut,
+               app->file_clipboard_destination);
         fflush(stdout);
-        welcome_file_manager_transfer_execute(app, paths, count, cut,
-                                             app->file_clipboard_destination, 0);
+        int drag_rejected = 0;
+        if (drag) {
+            /* The pure policy rejects conflicts and folders moved into
+             * themselves, skips a drop on the same directory and never
+             * overwrites an existing name. */
+            size_t kept = 0;
+            int copy_requested = cut == 0;
+            int target_writable = welcome_file_manager_writable_path(
+                app->file_clipboard_destination);
+            for (size_t i = 0; i < count; ++i) {
+                char destination[OS_FILE_DRAG_PATH_MAX];
+                struct stat info;
+                int exists = os_file_drag_destination(paths[i],
+                    app->file_clipboard_destination, destination,
+                    sizeof(destination)) == 0 && lstat(destination, &info) == 0;
+                int source_writable = welcome_file_manager_writable_path(paths[i]) &&
+                    strcmp(paths[i], "/data/home") != 0 &&
+                    strcmp(paths[i], "/ext/home") != 0;
+                os_file_drag_action_t action = os_file_drag_classify(paths[i],
+                    app->file_clipboard_destination, exists, copy_requested,
+                    source_writable, target_writable);
+                if (action == OS_FILE_DRAG_ACTION_NO_OP) continue;
+                if (action == OS_FILE_DRAG_ACTION_MOVE ||
+                    action == OS_FILE_DRAG_ACTION_COPY) {
+                    if (kept != i)
+                        memcpy(paths[kept], paths[i], sizeof(paths[kept]));
+                    ++kept;
+                    continue;
+                }
+                drag_rejected = 1;
+                snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                    action == OS_FILE_DRAG_ACTION_CONFLICT ? "NAME ALREADY EXISTS" :
+                    action == OS_FILE_DRAG_ACTION_DESCENDANT ? "CANNOT MOVE INTO ITSELF" :
+                    action == OS_FILE_DRAG_ACTION_NOT_PERMITTED ? "MOVE NOT PERMITTED" :
+                    "INVALID DRAG DESTINATION");
+                printf("File Manager: drag rejected action=%d source=%s\n",
+                       (int)action, paths[i]);
+                fflush(stdout);
+                break;
+            }
+            if (drag_rejected) {
+                printf("File Manager: drag drop rejected before transfer\n");
+                fflush(stdout);
+                count = 0;
+            } else {
+                count = kept;
+                if (!count) {
+                    snprintf(app->desktop_status, sizeof(app->desktop_status),
+                             "SAME FOLDER - NO ACTION");
+                    printf("File Manager: drag drop same directory\n");
+                    fflush(stdout);
+                }
+            }
+        }
+        if (drag && drag_offer) {
+            /* Data has been read completely; tell the source the drop
+             * finished, then let the transfer worker publish the new files. */
+            wl_data_offer_finish(drag_offer);
+            wl_data_offer_destroy(drag_offer);
+        }
+        if (count)
+            welcome_file_manager_transfer_execute(app, paths, count, cut,
+                                                 app->file_clipboard_destination, 0);
+    }
+    if (drag && drag_offer && !decoded)
+        wl_data_offer_destroy(drag_offer);
+    if (drag) {
+        app->file_drag_active = app->file_drag_source != NULL;
+        app->file_drag_action = 0;
     }
     free(paths);
     welcome_present(app);
@@ -1857,11 +2221,13 @@ static void welcome_file_manager_close_action(welcome_app_t *app) {
         fflush(stdout);
     }
     app->file_manager_action = FILE_ACTION_NONE;
+    app->file_manager_menu_sidebar = 0;
 }
 
 static void welcome_file_manager_begin_action(welcome_app_t *app,
                                                uint32_t action) {
     app->file_manager_action = FILE_ACTION_NONE;
+    if (action != FILE_ACTION_MENU) app->file_manager_menu_sidebar = 0;
     uint32_t selected_count = os_file_selection_count(&app->file_selection);
     if (selected_count > 1U && (action == FILE_ACTION_RENAME || action == FILE_ACTION_COMPRESS)) {
         snprintf(app->desktop_status, sizeof(app->desktop_status),
@@ -2678,6 +3044,8 @@ static void welcome_file_manager_start_item(welcome_app_t *app) {
     if (!welcome_file_manager_navigate(app, root, 0)) return;
     if (item.action == DESKTOP_FILE_NEW_FOLDER) {
         welcome_file_manager_begin_action(app, FILE_ACTION_NEW_FOLDER);
+    } else if (item.action == DESKTOP_FILE_NEW_FILE) {
+        welcome_file_manager_begin_action(app, FILE_ACTION_NEW_FILE);
     } else if (item.action != DESKTOP_FILE_OPEN_ROOT) {
         for (uint32_t i = 0; i < app->file_manager_entry_count; ++i) {
             if (strcmp(app->file_manager_entries[i].name, item.name)) continue;
@@ -2693,6 +3061,15 @@ static void welcome_file_manager_start_item(welcome_app_t *app) {
                     if (supported && app->file_manager_preview)
                         (void)welcome_file_manager_open_with_default(app);
                 }
+            } else if (item.action == DESKTOP_FILE_CUT ||
+                       item.action == DESKTOP_FILE_COPY) {
+                welcome_file_manager_begin_action(app,
+                    item.action == DESKTOP_FILE_CUT ? FILE_ACTION_CUT
+                                                    : FILE_ACTION_COPY);
+            } else if (item.action == DESKTOP_FILE_RENAME) {
+                welcome_file_manager_begin_action(app, FILE_ACTION_RENAME);
+            } else if (item.action == DESKTOP_FILE_PROPERTIES) {
+                welcome_file_manager_begin_action(app, FILE_ACTION_PROPERTIES);
             }
             break;
         }
@@ -4065,12 +4442,9 @@ static void welcome_settings_sideload_install_action(welcome_app_t *app) {
                      "NO VALID CAPSULE AT STAGING PATH");
         return;
     }
-    if (app->sideload_installed) {
-        app->sideload_confirm_pending = 0;
-        snprintf(app->desktop_status, sizeof(app->desktop_status),
-                 "APP ID ALREADY INSTALLED; REMOVE FIRST");
-        return;
-    }
+    /* Reinstalling the same application ID is an in-place upgrade: the
+     * App Manager validates the new image, stops old instances and swaps the
+     * directories with rollback, so the review/confirm step is still required. */
     if (!app->sideload_confirm_pending) {
         app->sideload_confirm_pending = 1;
         app->installed_remove_pending = 0;
@@ -5430,6 +5804,64 @@ static int welcome_input_language_request(welcome_app_t *app,
     return 0;
 }
 
+static int welcome_ime_preferences_request(welcome_app_t *app,
+                                           uint32_t operation,
+                                           uint32_t page_size,
+                                           uint32_t flags) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_IME_PREFERENCES &&
+         operation != OS_DESKTOP_OP_SET_IME_PREFERENCES &&
+         operation != OS_DESKTOP_OP_CLEAR_IME_USER_DICTIONARY))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_IME_PREFERENCES)
+        request.data[1] = page_size | (flags << 8);
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    uint32_t packed = (uint32_t)request.data[1];
+    uint32_t reply_page = packed & 0xFFU;
+    uint32_t reply_flags = (packed >> 8) & 0xFFU;
+    uint32_t reply_count = (uint32_t)request.data[2];
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        reply_page < OS_DESKTOP_IME_PAGE_SIZE_MIN ||
+        reply_page > OS_DESKTOP_IME_PAGE_SIZE_MAX ||
+        (reply_page & 1U) == 0U ||
+        (reply_flags & ~OS_DESKTOP_IME_PREF_ALL_MASK) != 0 ||
+        reply_count > 512U) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 "IME OPTIONS FAILED");
+        return -1;
+    }
+    app->ime_page_size = reply_page;
+    app->ime_preferences_flags = reply_flags;
+    app->ime_user_dictionary_count = reply_count;
+    app->ime_preferences_known = 1;
+    if (operation == OS_DESKTOP_OP_GET_IME_PREFERENCES) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 "IME OPTIONS READY");
+        printf("Settings IME preferences read: page=%u flags=%u userdict=%u\n",
+               reply_page, reply_flags, reply_count);
+    } else if (operation == OS_DESKTOP_OP_SET_IME_PREFERENCES) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 "IME OPTIONS UPDATED");
+        printf("Settings IME preferences set: page=%u flags=%u userdict=%u\n",
+               reply_page, reply_flags, reply_count);
+    } else {
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 "USER DICTIONARY CLEARED");
+        printf("Settings IME user dictionary cleared: userdict=%u\n",
+               reply_count);
+    }
+    fflush(stdout);
+    return 0;
+}
+
 static int welcome_keyboard_repeat_request(welcome_app_t *app,
                                            uint32_t operation,
                                            uint32_t rate_hz,
@@ -6131,6 +6563,114 @@ static int welcome_session_password_request(welcome_app_t *app, int change) {
     }
     snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
              change ? "CHANGE REQUESTED" : "SESSION PASSWORD READY");
+    return 0;
+}
+
+/* The compositor publishes only non-secret account fields at
+ * OS_USER_ACCOUNT_INFO_PATH.  The record itself stays behind its kernel gate. */
+static int welcome_account_info_refresh(welcome_app_t *app) {
+    if (!app) return -1;
+    app->account_info_known = 0;
+    int fd = open(OS_USER_ACCOUNT_INFO_PATH, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char buffer[512];
+    ssize_t count = read(fd, buffer, sizeof(buffer) - 1U);
+    (void)close(fd);
+    if (count <= 0) return -1;
+    buffer[count] = '\0';
+    char username[sizeof(app->account_username)] = {0};
+    char display[sizeof(app->account_display_name)] = {0};
+    uint32_t flags = app->account_flags;
+    int have_user = 0, have_display = 0, have_flags = 0;
+    char *cursor = buffer;
+    while (*cursor) {
+        char *line = cursor;
+        char *newline = strchr(cursor, '\n');
+        if (newline) { *newline = '\0'; cursor = newline + 1; }
+        else cursor += strlen(cursor);
+        if (!strncmp(line, "username=", 9)) {
+            snprintf(username, sizeof(username), "%s", line + 9);
+            have_user = 1;
+        } else if (!strncmp(line, "display_name=", 13)) {
+            snprintf(display, sizeof(display), "%s", line + 13);
+            have_display = 1;
+        } else if (!strncmp(line, "flags=", 6)) {
+            flags = (uint32_t)strtoul(line + 6, NULL, 10);
+            have_flags = 1;
+        }
+    }
+    if (!have_user || !have_display || !have_flags) return -1;
+    memcpy(app->account_username, username, sizeof(username));
+    memcpy(app->account_display_name, display, sizeof(display));
+    app->account_flags = flags;
+    app->account_info_known = 1;
+    return 0;
+}
+
+static int welcome_account_state_request(welcome_app_t *app) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0) return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_GET_ACCOUNT_STATE;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags || request.cap_handle >= 0 || request.cap_rights ||
+        request.reserved || request.data[0] != OS_DESKTOP_STATUS_OK) {
+        app->account_state_known = 0;
+        return -1;
+    }
+    app->account_flags = (uint32_t)(request.data[1] & 0xffffU);
+    app->account_state_known = 1;
+    return 0;
+}
+
+static int welcome_account_autologin_set(welcome_app_t *app, int enable) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0) return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_SET_ACCOUNT_AUTOLOGIN;
+    request.data[1] = enable ? 1U : 0U;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags || request.cap_handle >= 0 || request.cap_rights ||
+        request.reserved || request.data[0] != OS_DESKTOP_STATUS_OK) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "AUTOMATIC SIGN-IN NOT SAVED");
+        return -1;
+    }
+    if (enable) app->account_flags |= OS_USER_ACCOUNT_FLAG_AUTOLOGIN;
+    else app->account_flags &= ~OS_USER_ACCOUNT_FLAG_AUTOLOGIN;
+    printf("Settings: automatic sign-in %s\n", enable ? "enabled" : "disabled");
+    fflush(stdout);
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             enable ? "AUTOMATIC SIGN-IN ENABLED"
+                    : "AUTOMATIC SIGN-IN DISABLED");
+    return 0;
+}
+
+static int welcome_power_request(welcome_app_t *app, uint32_t action) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0) return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_REQUEST_POWER;
+    request.data[1] = action;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags || request.cap_handle >= 0 || request.cap_rights ||
+        request.reserved || request.data[0] != OS_DESKTOP_STATUS_OK) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "POWER ACTION REJECTED");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             action == OS_DESKTOP_POWER_SIGN_OUT ? "SIGNING OUT" :
+             action == OS_DESKTOP_POWER_RESTART ? "RESTARTING" : "POWERING OFF");
     return 0;
 }
 
@@ -6870,6 +7410,9 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
         (void)welcome_window_snap_request(app, OS_DESKTOP_OP_GET_WINDOW_SNAP_DISTANCE, 0);
     } else if (app->settings_page == SETTINGS_PAGE_SESSION_PASSWORD) {
         (void)welcome_session_password_request(app, 0);
+        (void)welcome_account_info_refresh(app);
+        (void)welcome_account_state_request(app);
+        app->power_confirm_action = 0;
     } else if (app->settings_page == SETTINGS_PAGE_DATE_TIME) {
         (void)welcome_time_format_request(
             app, OS_DESKTOP_OP_GET_TIME_FORMAT, 0);
@@ -6888,6 +7431,9 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
                app->settings_page == SETTINGS_PAGE_INPUT_METHOD) {
         (void)welcome_input_language_request(
             app, OS_DESKTOP_OP_GET_INPUT_LANGUAGE, 0);
+        if (app->settings_page == SETTINGS_PAGE_INPUT_METHOD)
+            (void)welcome_ime_preferences_request(
+                app, OS_DESKTOP_OP_GET_IME_PREFERENCES, 0, 0);
     }
 }
 
@@ -7071,6 +7617,10 @@ static void welcome_settings_modern_fill_view(welcome_app_t *app,
     view->input_language_pending = app->input_language_pending;
     view->language_query = app->language_query;
     view->language_search_active = app->language_search_active;
+    view->ime_preferences_known = app->ime_preferences_known;
+    view->ime_page_size = app->ime_page_size;
+    view->ime_preferences_flags = app->ime_preferences_flags;
+    view->ime_user_dictionary_count = app->ime_user_dictionary_count;
     view->time_format_known = app->time_format_known;
     view->time_format = app->time_format;
     view->window_snap_known = app->window_snap_known;
@@ -7111,6 +7661,10 @@ static void welcome_settings_modern_fill_view(welcome_app_t *app,
     view->info_online_cpus = app->system_info.online_cpu_count;
     view->session_lock_known = app->session_lock_known;
     view->session_lock_state = app->session_lock_state;
+    view->account_info_known = app->account_info_known && app->account_state_known;
+    view->account_flags = app->account_flags;
+    view->account_username = app->account_username;
+    view->account_display_name = app->account_display_name;
     uint32_t driver_count = app->driver_count;
     if (driver_count > OS_SETTINGS_MAX_DRIVERS)
         driver_count = OS_SETTINGS_MAX_DRIVERS;
@@ -7267,6 +7821,9 @@ static uint32_t welcome_settings_permission_capability(int32_t permission) {
 static void welcome_settings_modern_command(welcome_app_t *app,
                                             uint32_t command, int32_t arg) {
     if (!app || !app->settings_modern_ui) return;
+    if (command != OS_SETTINGS_CMD_RESTART &&
+        command != OS_SETTINGS_CMD_POWER_OFF)
+        app->power_confirm_action = 0;
     switch (command) {
     case OS_SETTINGS_CMD_SELECT_CATEGORY:
         welcome_settings_modern_open(app, (uint32_t)arg);
@@ -7502,6 +8059,29 @@ static void welcome_settings_modern_command(welcome_app_t *app,
         else
             (void)welcome_session_password_request(app, 0);
         break;
+    case OS_SETTINGS_CMD_ACCOUNT_AUTOLOGIN_TOGGLE:
+        (void)welcome_account_autologin_set(app,
+            (app->account_flags & OS_USER_ACCOUNT_FLAG_AUTOLOGIN) == 0);
+        break;
+    case OS_SETTINGS_CMD_SIGN_OUT:
+        (void)welcome_power_request(app, OS_DESKTOP_POWER_SIGN_OUT);
+        break;
+    case OS_SETTINGS_CMD_RESTART:
+    case OS_SETTINGS_CMD_POWER_OFF: {
+        uint32_t action = command == OS_SETTINGS_CMD_RESTART
+            ? OS_DESKTOP_POWER_RESTART : OS_DESKTOP_POWER_OFF;
+        if (app->power_confirm_action != action) {
+            app->power_confirm_action = action;
+            snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                     action == OS_DESKTOP_POWER_RESTART
+                         ? "PRESS RESTART AGAIN TO CONFIRM"
+                         : "PRESS POWER OFF AGAIN TO CONFIRM");
+        } else {
+            app->power_confirm_action = 0;
+            (void)welcome_power_request(app, action);
+        }
+        break;
+    }
     case OS_SETTINGS_CMD_INPUT_LANGUAGE_SELECT:
         if (arg >= 0 && (uint32_t)arg < OS_DESKTOP_LANGUAGE_COUNT) {
             app->input_language_pending = (uint32_t)arg;
@@ -7522,6 +8102,44 @@ static void welcome_settings_modern_command(welcome_app_t *app,
     case OS_SETTINGS_CMD_LANGUAGE_SEARCH_FOCUS:
         app->language_search_active = 1;
         app->settings_search_active = 0;
+        break;
+    case OS_SETTINGS_CMD_IME_PAGE_SIZE_STEP: {
+        uint32_t page = app->ime_page_size ? app->ime_page_size
+                                           : OS_DESKTOP_IME_PAGE_SIZE_DEFAULT;
+        if (arg < 0)
+            page = page <= OS_DESKTOP_IME_PAGE_SIZE_MIN
+                ? OS_DESKTOP_IME_PAGE_SIZE_MAX : page - 2U;
+        else
+            page = page >= OS_DESKTOP_IME_PAGE_SIZE_MAX
+                ? OS_DESKTOP_IME_PAGE_SIZE_MIN : page + 2U;
+        (void)welcome_ime_preferences_request(
+            app, OS_DESKTOP_OP_SET_IME_PREFERENCES, page,
+            app->ime_preferences_flags);
+        break;
+    }
+    case OS_SETTINGS_CMD_IME_FULLWIDTH_TOGGLE:
+        (void)welcome_ime_preferences_request(
+            app, OS_DESKTOP_OP_SET_IME_PREFERENCES, app->ime_page_size,
+            app->ime_preferences_flags ^ OS_DESKTOP_IME_PREF_FULLWIDTH);
+        break;
+    case OS_SETTINGS_CMD_IME_PUNCTUATION_TOGGLE:
+        (void)welcome_ime_preferences_request(
+            app, OS_DESKTOP_OP_SET_IME_PREFERENCES, app->ime_page_size,
+            app->ime_preferences_flags ^ OS_DESKTOP_IME_PREF_PUNCTUATION);
+        break;
+    case OS_SETTINGS_CMD_IME_SHOW_CANDIDATES_TOGGLE:
+        (void)welcome_ime_preferences_request(
+            app, OS_DESKTOP_OP_SET_IME_PREFERENCES, app->ime_page_size,
+            app->ime_preferences_flags ^ OS_DESKTOP_IME_PREF_SHOW_CANDIDATES);
+        break;
+    case OS_SETTINGS_CMD_IME_USER_DICTIONARY_TOGGLE:
+        (void)welcome_ime_preferences_request(
+            app, OS_DESKTOP_OP_SET_IME_PREFERENCES, app->ime_page_size,
+            app->ime_preferences_flags ^ OS_DESKTOP_IME_PREF_USER_DICTIONARY);
+        break;
+    case OS_SETTINGS_CMD_IME_USER_DICTIONARY_CLEAR:
+        (void)welcome_ime_preferences_request(
+            app, OS_DESKTOP_OP_CLEAR_IME_USER_DICTIONARY, 0, 0);
         break;
     default:
         break;
@@ -7558,6 +8176,13 @@ static int welcome_settings_is_language_page(const welcome_app_t *app) {
     uint8_t panel = g_settings_categories[app->settings_selected_category].panel;
     return panel == OS_SETTINGS_PANEL_LANGUAGE ||
            panel == OS_SETTINGS_PANEL_INPUT_METHOD;
+}
+
+static int welcome_settings_is_input_method_page(const welcome_app_t *app) {
+    if (!app || app->settings_selected_category >= SETTINGS_CATEGORY_COUNT)
+        return 0;
+    return g_settings_categories[app->settings_selected_category].panel ==
+           OS_SETTINGS_PANEL_INPUT_METHOD;
 }
 
 static int welcome_settings_modern_key(welcome_app_t *app, uint32_t key) {
@@ -7632,6 +8257,24 @@ static int welcome_settings_modern_key(welcome_app_t *app, uint32_t key) {
             app->language_search_active = 1;
             app->settings_search_active = 0;
             return 1;
+        }
+        if (welcome_settings_is_input_method_page(app) &&
+            app->ime_preferences_known && key >= 2U && key <= 7U) {
+            uint32_t command = 0;
+            int32_t argument = 0;
+            switch (key) {
+            case 2U: command = OS_SETTINGS_CMD_IME_FULLWIDTH_TOGGLE; break;
+            case 3U: command = OS_SETTINGS_CMD_IME_PUNCTUATION_TOGGLE; break;
+            case 4U: command = OS_SETTINGS_CMD_IME_SHOW_CANDIDATES_TOGGLE; break;
+            case 5U: command = OS_SETTINGS_CMD_IME_USER_DICTIONARY_TOGGLE; break;
+            case 6U: command = OS_SETTINGS_CMD_IME_PAGE_SIZE_STEP; argument = 1; break;
+            case 7U: command = OS_SETTINGS_CMD_IME_USER_DICTIONARY_CLEAR; break;
+            default: break;
+            }
+            if (command) {
+                welcome_settings_modern_command(app, command, argument);
+                return 1;
+            }
         }
     }
     if (app->settings_search_active) {
@@ -7935,6 +8578,64 @@ static void welcome_file_manager_modern_fill_view(welcome_app_t *app,
         item->kind = os_fm_kind_for_name(item->name,
                                          entry->is_directory != 0);
     }
+    if (app->file_drag_active && app->file_drag_offer) {
+        os_fm_drop_target_t target;
+        os_fm_drop_target_at(view, app->file_drag_x, app->file_drag_y, &target);
+        view->drag_active = 1;
+        view->drop_source = target.kind == OS_FM_DROP_FOLDER
+            ? target.source_index : -1;
+        view->drop_place = target.kind == OS_FM_DROP_PLACE
+            ? (int32_t)target.place : -1;
+        view->drop_current = target.kind == OS_FM_DROP_CURRENT;
+    }
+}
+
+/* Resolve a File Manager drag target to the real destination directory.  The
+ * pure hit test lives in file_manager_modern_ui.h; this wrapper rejects the
+ * trash, selected folders (moving a folder into itself) and non-writable
+ * locations before any file operation is started. */
+static int welcome_file_manager_drop_resolve(welcome_app_t *app,
+                                             int32_t x, int32_t y,
+                                             char *path, size_t capacity,
+                                             const char **label) {
+    if (!app || !path || !capacity) return -1;
+    os_fm_modern_view_t view;
+    welcome_file_manager_modern_fill_view(app, &view);
+    os_fm_drop_target_t target;
+    os_fm_drop_target_at(&view, x, y, &target);
+    const char *destination = NULL;
+    if (target.kind == OS_FM_DROP_CURRENT) {
+        if (welcome_file_manager_in_trash(app)) return -1;
+        destination = app->file_manager_path;
+    } else if (target.kind == OS_FM_DROP_FOLDER) {
+        if (target.source_index < 0 ||
+            (uint32_t)target.source_index >= app->file_manager_entry_count)
+            return -1;
+        if (!app->file_manager_entries[target.source_index].is_directory ||
+            os_file_selection_contains(&app->file_selection,
+                                       (uint32_t)target.source_index))
+            return -1;
+        if (welcome_file_manager_join(app,
+                app->file_manager_entries[target.source_index].name, path,
+                capacity) != 0) return -1;
+        destination = path;
+    } else if (target.kind == OS_FM_DROP_PLACE) {
+        if (target.place == OS_FM_PLACE_TRASH ||
+            target.place >= OS_FM_PLACE_COUNT) return -1;
+        destination = welcome_file_manager_place_path(app, target.place);
+    } else {
+        return -1;
+    }
+    if (!destination || !welcome_file_manager_writable_path(destination))
+        return -1;
+    struct stat target_info;
+    if (stat(destination, &target_info) != 0 ||
+        !S_ISDIR(target_info.st_mode)) return -1;
+    if (destination != path)
+        snprintf(path, capacity, "%s", destination);
+    if (label) *label = target.kind == OS_FM_DROP_FOLDER ? "folder" :
+                        target.kind == OS_FM_DROP_PLACE ? "place" : "current";
+    return 0;
 }
 
 static void welcome_file_manager_modern_ensure_visible(welcome_app_t *app) {
@@ -8078,6 +8779,7 @@ static void welcome_file_manager_modern_command(welcome_app_t *app,
                                                 uint32_t command, int32_t arg,
                                                 uint32_t time) {
     if (!app || !app->file_manager_modern_ui) return;
+    if (command != OS_FM_CMD_ITEM_PRESS) app->file_drag_press_valid = 0;
     switch (command) {
     case OS_FM_CMD_ITEM_PRESS:
         if (arg < 0 || (uint32_t)arg >= app->file_manager_entry_count) break;
@@ -8091,12 +8793,18 @@ static void welcome_file_manager_modern_command(welcome_app_t *app,
                        welcome_pointer_double_click_ms(app)) {
             app->file_manager_last_click_index = -1;
             welcome_file_manager_open(app, (uint32_t)arg);
+            app->file_drag_press_valid = 0;
+            break;
         } else {
             welcome_file_manager_select(app, (uint32_t)arg, 0, 0);
             app->file_manager_last_click_index = arg;
             app->file_manager_last_click_time = time;
             welcome_file_manager_report_selection(app);
         }
+        app->file_drag_press_valid = 1;
+        app->file_drag_press_x = app->pointer_x;
+        app->file_drag_press_y = app->pointer_y;
+        app->file_drag_press_serial = app->file_clipboard_input_serial;
         break;
     case OS_FM_CMD_ITEM_MENU:
         if (arg < 0 || (uint32_t)arg >= app->file_manager_entry_count) break;
@@ -8104,6 +8812,7 @@ static void welcome_file_manager_modern_command(welcome_app_t *app,
             welcome_file_manager_select(app, (uint32_t)arg, 0, 0);
         else
             app->file_selection.focus = arg;
+        app->file_manager_menu_sidebar = 0;
         welcome_file_manager_modern_menu_anchor(app);
         welcome_file_manager_begin_action(app, FILE_ACTION_MENU);
         puts("File Manager: context menu opened");
@@ -8114,9 +8823,19 @@ static void welcome_file_manager_modern_command(welcome_app_t *app,
             os_file_selection_clear(&app->file_selection);
             app->file_manager_last_click_index = -1;
         }
+        app->file_manager_menu_sidebar = 0;
         welcome_file_manager_modern_menu_anchor(app);
         welcome_file_manager_begin_action(app, FILE_ACTION_MENU);
         puts("File Manager: context menu opened");
+        fflush(stdout);
+        break;
+    case OS_FM_CMD_SIDEBAR_MENU:
+        if (arg < 0 || (uint32_t)arg >= OS_FM_PLACE_COUNT) break;
+        app->file_manager_menu_sidebar = 1;
+        app->file_manager_menu_place = (uint32_t)arg;
+        welcome_file_manager_modern_menu_anchor(app);
+        welcome_file_manager_begin_action(app, FILE_ACTION_MENU);
+        puts("File Manager: sidebar context menu opened");
         fflush(stdout);
         break;
     case OS_FM_CMD_PLACE:
@@ -8484,13 +9203,85 @@ static os_fluent2_palette_t welcome_ui_palette(const welcome_app_t *app) {
 #define FILE_MENU_ROW_HEIGHT 12U
 #define FILE_MENU_PADDING 4U
 
+/* The modern 15-row menu must fit the 320x180 design canvas scaled to the
+ * 960x620 window; the compact legacy menu keeps its accepted 12-unit rows. */
+static uint32_t welcome_file_manager_menu_row_height(const welcome_app_t *app) {
+    return app && app->file_manager_modern_ui ? 10U : FILE_MENU_ROW_HEIGHT;
+}
+
+static int welcome_file_manager_file_clipboard_available(
+    const welcome_app_t *app) {
+    if (!app) return 0;
+    if (app->file_manager_transfer_count > 0) return 1;
+    return app->file_clipboard_offer &&
+        (app->file_clipboard_types & (FILE_CLIPBOARD_GNOME |
+                                      FILE_CLIPBOARD_URI)) != 0;
+}
+
+static unsigned welcome_file_manager_modern_menu_build(
+    const welcome_app_t *app, os_menu_item_t *items, unsigned capacity) {
+    if (!app || !items) return 0;
+    uint32_t flags = 0;
+    if (welcome_file_manager_file_clipboard_available(app))
+        flags |= OS_MENU_FLAG_FILE_CLIPBOARD;
+    if (app->file_manager_menu_sidebar) {
+        const char *path = welcome_file_manager_place_path(
+            app, app->file_manager_menu_place);
+        if (path && welcome_file_manager_writable_path(path))
+            flags |= OS_MENU_FLAG_WRITABLE;
+        return os_menu_build(OS_MENU_KIND_FM_SIDEBAR, flags, items,
+                             capacity);
+    }
+    size_t selected = os_file_selection_count(&app->file_selection);
+    if (selected) flags |= OS_MENU_FLAG_SELECTION;
+    if (selected > 1U) flags |= OS_MENU_FLAG_MULTI;
+    if (welcome_file_manager_file_clipboard_available(app))
+        flags |= OS_MENU_FLAG_FILE_CLIPBOARD;
+    if (welcome_file_manager_writable(app)) flags |= OS_MENU_FLAG_WRITABLE;
+    if (welcome_file_manager_in_trash(app)) {
+        flags &= ~(uint32_t)OS_MENU_FLAG_WRITABLE;
+        return os_menu_build(OS_MENU_KIND_FM_TRASH, flags, items, capacity);
+    }
+    if (selected == 1U && welcome_file_manager_selected_valid(app)) {
+        const welcome_file_entry_t *entry =
+            &app->file_manager_entries[app->file_selection.focus];
+        if (entry->is_directory) {
+            flags |= OS_MENU_FLAG_DIRECTORY;
+        } else {
+            char path[FILE_MANAGER_PATH_LIMIT + 257U];
+            if (welcome_file_manager_join(app, entry->name, path,
+                                          sizeof(path)) == 0 &&
+                (welcome_file_manager_is_bmp_path(path) ||
+                 welcome_file_manager_text_type_supported(path)))
+                flags |= OS_MENU_FLAG_OPEN_WITH;
+        }
+    }
+    return os_menu_build(selected ? OS_MENU_KIND_FM_ITEM
+                                  : OS_MENU_KIND_FM_EMPTY,
+                         flags, items, capacity);
+}
+
 static uint32_t welcome_file_manager_menu_action_count(
     const welcome_app_t *app) {
+    if (!app) return 0;
+    if (app->file_manager_modern_ui) {
+        os_menu_item_t items[OS_MENU_MAX_ITEMS];
+        unsigned count = welcome_file_manager_modern_menu_build(app, items,
+                                                               OS_MENU_MAX_ITEMS);
+        if (count && items[count - 1U].action == OS_MENU_ACTION_PROPERTIES)
+            return count - 1U;
+        return count;
+    }
     return welcome_file_manager_in_trash(app) ? 2U : 9U;
 }
 
 static uint32_t welcome_file_manager_menu_row_count(
     const welcome_app_t *app) {
+    if (app && app->file_manager_modern_ui) {
+        os_menu_item_t items[OS_MENU_MAX_ITEMS];
+        return welcome_file_manager_modern_menu_build(app, items,
+                                                      OS_MENU_MAX_ITEMS);
+    }
     return welcome_file_manager_menu_action_count(app) + 1U;
 }
 
@@ -8503,10 +9294,160 @@ static const char *welcome_file_manager_menu_label(
     static const char *const trash[] = {
         "RESTORE", "DELETE PERMANENTLY", "PROPERTIES",
     };
+    if (app && app->file_manager_modern_ui) {
+        os_menu_item_t items[OS_MENU_MAX_ITEMS];
+        unsigned count = welcome_file_manager_modern_menu_build(app, items,
+                                                               OS_MENU_MAX_ITEMS);
+        if (row < count) return items[row].label;
+        return "";
+    }
     uint32_t actions = welcome_file_manager_menu_action_count(app);
     if (row < actions)
         return welcome_file_manager_in_trash(app) ? trash[row] : normal[row];
     return "PROPERTIES";
+}
+
+static uint16_t welcome_file_manager_menu_action_at(const welcome_app_t *app,
+                                                    uint32_t row) {
+    if (!app) return OS_MENU_ACTION_NONE;
+    if (app->file_manager_modern_ui) {
+        os_menu_item_t items[OS_MENU_MAX_ITEMS];
+        unsigned count = welcome_file_manager_modern_menu_build(app, items,
+                                                               OS_MENU_MAX_ITEMS);
+        return row < count ? items[row].action : OS_MENU_ACTION_NONE;
+    }
+    if (welcome_file_manager_in_trash(app)) {
+        static const uint16_t trash_actions[] = {
+            OS_MENU_ACTION_RESTORE, OS_MENU_ACTION_DELETE_PERMANENT,
+            OS_MENU_ACTION_PROPERTIES,
+        };
+        return row < sizeof(trash_actions) / sizeof(trash_actions[0])
+            ? trash_actions[row] : OS_MENU_ACTION_NONE;
+    }
+    static const uint16_t normal_actions[] = {
+        OS_MENU_ACTION_NEW_FOLDER, OS_MENU_ACTION_NEW_FILE,
+        OS_MENU_ACTION_RENAME, OS_MENU_ACTION_MOVE_TO_TRASH,
+        OS_MENU_ACTION_COPY, OS_MENU_ACTION_CUT, OS_MENU_ACTION_PASTE,
+        OS_MENU_ACTION_OPEN_TRASH, OS_MENU_ACTION_COMPRESS,
+        OS_MENU_ACTION_PROPERTIES,
+    };
+    return row < sizeof(normal_actions) / sizeof(normal_actions[0])
+        ? normal_actions[row] : OS_MENU_ACTION_NONE;
+}
+
+static int welcome_file_manager_menu_row_enabled(const welcome_app_t *app,
+                                                 uint32_t row) {
+    if (!app) return 0;
+    if (!app->file_manager_modern_ui) return 1;
+    os_menu_item_t items[OS_MENU_MAX_ITEMS];
+    unsigned count = welcome_file_manager_modern_menu_build(app, items,
+                                                           OS_MENU_MAX_ITEMS);
+    return row < count && (items[row].flags & OS_MENU_ITEM_ENABLED) != 0;
+}
+
+static int welcome_file_manager_menu_last_is_properties(
+    const welcome_app_t *app) {
+    uint32_t rows = welcome_file_manager_menu_row_count(app);
+    return rows &&
+        welcome_file_manager_menu_action_at(app, rows - 1U) ==
+            OS_MENU_ACTION_PROPERTIES;
+}
+
+static int welcome_file_manager_menu_has_action(const welcome_app_t *app,
+                                                uint16_t action) {
+    uint32_t rows = welcome_file_manager_menu_row_count(app);
+    for (uint32_t row = 0; row < rows; ++row)
+        if (welcome_file_manager_menu_action_at(app, row) == action) return 1;
+    return 0;
+}
+
+static void welcome_file_manager_menu_dispatch(welcome_app_t *app,
+                                               uint16_t action) {
+    if (!app || !app->file_manager_mode) return;
+    app->file_manager_action = FILE_ACTION_NONE;
+    if (app->file_manager_menu_sidebar) {
+        uint32_t place = app->file_manager_menu_place;
+        app->file_manager_menu_sidebar = 0;
+        const char *path = welcome_file_manager_place_path(app, place);
+        if (!path || !welcome_file_manager_navigate(app, path, 0)) return;
+        if (action == OS_MENU_ACTION_PASTE &&
+            welcome_file_manager_writable_path(path))
+            welcome_file_manager_transfer_paste(app);
+        else if (action == OS_MENU_ACTION_NEW_FOLDER &&
+                 welcome_file_manager_writable_path(path))
+            welcome_file_manager_begin_action(app, FILE_ACTION_NEW_FOLDER);
+        return;
+    }
+    switch (action) {
+    case OS_MENU_ACTION_NEW_FOLDER:
+        welcome_file_manager_begin_action(app, FILE_ACTION_NEW_FOLDER);
+        break;
+    case OS_MENU_ACTION_NEW_FILE:
+        welcome_file_manager_begin_action(app, FILE_ACTION_NEW_FILE);
+        break;
+    case OS_MENU_ACTION_RENAME:
+        welcome_file_manager_begin_action(app, FILE_ACTION_RENAME);
+        break;
+    case OS_MENU_ACTION_MOVE_TO_TRASH:
+        welcome_file_manager_begin_action(app, FILE_ACTION_DELETE);
+        break;
+    case OS_MENU_ACTION_RESTORE:
+        welcome_file_manager_begin_action(app, FILE_ACTION_RESTORE);
+        break;
+    case OS_MENU_ACTION_DELETE_PERMANENT:
+        welcome_file_manager_begin_action(app, FILE_ACTION_DELETE);
+        break;
+    case OS_MENU_ACTION_COPY:
+        welcome_file_manager_begin_action(app, FILE_ACTION_COPY);
+        break;
+    case OS_MENU_ACTION_CUT:
+        welcome_file_manager_begin_action(app, FILE_ACTION_CUT);
+        break;
+    case OS_MENU_ACTION_PASTE:
+        welcome_file_manager_begin_action(app, FILE_ACTION_PASTE);
+        break;
+    case OS_MENU_ACTION_OPEN_TRASH:
+        welcome_file_manager_begin_action(app, FILE_ACTION_OPEN_TRASH);
+        break;
+    case OS_MENU_ACTION_COMPRESS:
+        welcome_file_manager_begin_action(app, FILE_ACTION_COMPRESS);
+        break;
+    case OS_MENU_ACTION_PROPERTIES:
+        welcome_file_manager_begin_action(app, FILE_ACTION_PROPERTIES);
+        break;
+    case OS_MENU_ACTION_OPEN:
+        if (welcome_file_manager_selected_valid(app))
+            welcome_file_manager_open(app,
+                (uint32_t)app->file_selection.focus);
+        break;
+    case OS_MENU_ACTION_OPEN_WITH_DEFAULT:
+        if (welcome_file_manager_selected_valid(app)) {
+            uint32_t index = (uint32_t)app->file_selection.focus;
+            const char *name = app->file_manager_entries[index].name;
+            if (welcome_file_manager_is_bmp_path(name) ||
+                welcome_file_manager_text_type_supported(name)) {
+                welcome_file_manager_open(app, index);
+                if (app->file_manager_preview &&
+                    !app->file_manager_entries[index].is_directory)
+                    (void)welcome_file_manager_open_with_default(app);
+            }
+        }
+        break;
+    case OS_MENU_ACTION_REFRESH:
+        (void)welcome_file_manager_refresh(app);
+        printf("File Manager: refreshed path=%s items=%u\n",
+               app->file_manager_path, app->file_manager_entry_count);
+        fflush(stdout);
+        break;
+    case OS_MENU_ACTION_SORT:
+        welcome_file_manager_toggle_sort(app);
+        break;
+    case OS_MENU_ACTION_VIEW_TOGGLE:
+        welcome_file_manager_set_view(app, !welcome_file_manager_grid(app));
+        break;
+    default:
+        break;
+    }
 }
 
 static void welcome_file_manager_menu_geometry(const welcome_app_t *app,
@@ -8515,7 +9456,8 @@ static void welcome_file_manager_menu_geometry(const welcome_app_t *app,
                                                 uint32_t *height) {
     uint32_t rows = welcome_file_manager_menu_row_count(app);
     uint32_t w = FILE_MENU_WIDTH;
-    uint32_t h = FILE_MENU_PADDING * 2U + rows * FILE_MENU_ROW_HEIGHT;
+    uint32_t h = FILE_MENU_PADDING * 2U +
+                 rows * welcome_file_manager_menu_row_height(app);
     int32_t ax = app->file_menu_anchor_x;
     int32_t ay = app->file_menu_anchor_y;
     if (ax < 0 || ay < 0) {
@@ -8570,13 +9512,15 @@ static void welcome_draw_fluent2_file_manager_menu(welcome_app_t *app) {
                            (uint32_t)(panel_x1 - panel_x0),
                            (uint32_t)(panel_y1 - panel_y0));
     uint32_t rows = welcome_file_manager_menu_row_count(app);
+    uint32_t row_h = welcome_file_manager_menu_row_height(app);
     for (uint32_t row = 0; row < rows; ++row) {
         int32_t x0d = mx + (int32_t)FILE_MENU_PADDING;
         int32_t y0d = my + (int32_t)FILE_MENU_PADDING +
-                      (int32_t)(row * FILE_MENU_ROW_HEIGHT);
+                      (int32_t)(row * row_h);
         int32_t x1d = mx + (int32_t)mw - (int32_t)FILE_MENU_PADDING;
-        int32_t y1d = y0d + (int32_t)FILE_MENU_ROW_HEIGHT;
-        int hovered = px >= x0d && px < x1d && py >= y0d && py < y1d;
+        int32_t y1d = y0d + (int32_t)row_h;
+        int hovered = welcome_file_manager_menu_row_enabled(app, row) &&
+            px >= x0d && px < x1d && py >= y0d && py < y1d;
         int32_t x0 = (int32_t)welcome_scale_x(app, (uint32_t)x0d);
         int32_t y0 = (int32_t)welcome_scale_y(app, (uint32_t)y0d);
         int32_t x1 = (int32_t)welcome_scale_x(app, (uint32_t)x1d);
@@ -8589,8 +9533,9 @@ static void welcome_draw_fluent2_file_manager_menu(welcome_app_t *app) {
     }
     uint32_t action_rows = welcome_file_manager_menu_action_count(app);
     int32_t separator_y = my + (int32_t)FILE_MENU_PADDING +
-        (int32_t)(action_rows * FILE_MENU_ROW_HEIGHT) - 1;
-    if (mw > 16U) {
+        (int32_t)(action_rows * row_h) - 1;
+    if (mw > 16U &&
+        action_rows < welcome_file_manager_menu_row_count(app)) {
         int32_t sep_x0 = (int32_t)welcome_scale_x(app, (uint32_t)(mx + 8));
         int32_t sep_x1 = (int32_t)welcome_scale_x(
             app, (uint32_t)(mx + (int32_t)mw - 8));
@@ -8742,13 +9687,18 @@ static void welcome_draw_file_manager_menu_overlay(welcome_app_t *app) {
     (void)mw;
     (void)mh;
     uint32_t rows = welcome_file_manager_menu_row_count(app);
-    for (uint32_t row = 0; row < rows; ++row)
+    uint32_t row_h = welcome_file_manager_menu_row_height(app);
+    int properties_last = welcome_file_manager_menu_last_is_properties(app);
+    for (uint32_t row = 0; row < rows; ++row) {
+        int enabled = welcome_file_manager_menu_row_enabled(app, row);
+        int tertiary = !enabled || (properties_last && row + 1U == rows);
         welcome_draw_text(app, welcome_file_manager_menu_label(app, row),
             welcome_scale_x(app, (uint32_t)(mx + 10)),
             welcome_scale_y(app, (uint32_t)(my + (int32_t)FILE_MENU_PADDING +
-                (int32_t)(row * FILE_MENU_ROW_HEIGHT) + 2)),
-            row + 1U == rows ? OS_FLUENT2_DARK_TEXT_TERTIARY
-                            : OS_FLUENT2_DARK_TEXT);
+                (int32_t)(row * row_h) + (int32_t)(row_h > 10U ? 2U : 1U))),
+            tertiary ? OS_FLUENT2_DARK_TEXT_TERTIARY
+                     : OS_FLUENT2_DARK_TEXT);
+    }
 }
 
 static void welcome_draw_text_line(welcome_app_t *app, const char *text,
@@ -11355,6 +12305,17 @@ static void pointer_motion(void *data, struct wl_pointer *pointer,
     welcome_app_t *app = data;
     app->pointer_x = wl_fixed_to_int(x);
     app->pointer_y = wl_fixed_to_int(y);
+    if (app->file_manager_mode && app->file_manager_modern_ui &&
+        app->file_drag_press_valid && !app->file_drag_active &&
+        app->file_drag_press_serial) {
+        int32_t dx = app->pointer_x - app->file_drag_press_x;
+        int32_t dy = app->pointer_y - app->file_drag_press_y;
+        if (dx < -8 || dx > 8 || dy < -8 || dy > 8) {
+            uint32_t serial = app->file_drag_press_serial;
+            app->file_drag_press_valid = 0;
+            (void)welcome_file_manager_drag_begin(app, serial);
+        }
+    }
     if ((app->file_manager_mode &&
          app->file_manager_action == FILE_ACTION_MENU) ||
         (app->settings_mode && app->settings_menu_open))
@@ -11368,6 +12329,9 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
     welcome_app_t *app = data;
     if (app->file_manager_mode && state == WL_POINTER_BUTTON_STATE_PRESSED)
         app->file_clipboard_input_serial = serial;
+    if (app->file_manager_mode && state == WL_POINTER_BUTTON_STATE_RELEASED &&
+        button == BUTTON_LEFT)
+        app->file_drag_press_valid = 0;
     int32_t design_x = app->width
         ? (int32_t)(((int64_t)app->pointer_x * WINDOW_WIDTH) / app->width)
         : app->pointer_x;
@@ -11550,24 +12514,17 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                 welcome_file_manager_menu_geometry(app, &mx, &my, &mw, &mh);
                 if (design_x >= mx && design_x < mx + (int32_t)mw &&
                     design_y >= my && design_y < my + (int32_t)mh) {
-                    uint32_t actions =
-                        welcome_file_manager_menu_action_count(app);
+                    uint32_t rows = welcome_file_manager_menu_row_count(app);
                     if (design_y >= my + (int32_t)FILE_MENU_PADDING) {
                         uint32_t row = (uint32_t)(
                             design_y - my - (int32_t)FILE_MENU_PADDING) /
-                            FILE_MENU_ROW_HEIGHT;
-                        if (row < actions) {
-                            if (welcome_file_manager_in_trash(app))
-                                welcome_file_manager_begin_action(app,
-                                    row ? FILE_ACTION_DELETE
-                                        : FILE_ACTION_RESTORE);
-                            else
-                                welcome_file_manager_begin_action(app,
-                                    row == 8U ? FILE_ACTION_COMPRESS
-                                              : FILE_ACTION_NEW_FOLDER + row);
-                        } else if (row == actions) {
-                            welcome_file_manager_begin_action(
-                                app, FILE_ACTION_PROPERTIES);
+                            welcome_file_manager_menu_row_height(app);
+                        if (row < rows &&
+                            welcome_file_manager_menu_row_enabled(app, row)) {
+                            uint16_t action =
+                                welcome_file_manager_menu_action_at(app, row);
+                            if (action != OS_MENU_ACTION_NONE)
+                                welcome_file_manager_menu_dispatch(app, action);
                         }
                     }
                 } else {
@@ -12949,14 +13906,32 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
             if (key == 1U) {
                 welcome_file_manager_close_action(app);
             } else if (app->file_manager_action == FILE_ACTION_MENU) {
-                if (welcome_file_manager_in_trash(app) && (key == 2U || key == 3U))
-                    welcome_file_manager_begin_action(app,
-                        key == 2U ? FILE_ACTION_RESTORE : FILE_ACTION_DELETE);
-                else if (!welcome_file_manager_in_trash(app) && key >= 2U && key <= 10U)
-                    welcome_file_manager_begin_action(app, key == 10U
-                        ? FILE_ACTION_COMPRESS : FILE_ACTION_NEW_FOLDER + key - 2U);
-                else if (key == 25U)
-                    welcome_file_manager_begin_action(app, FILE_ACTION_PROPERTIES);
+                uint32_t rows = welcome_file_manager_menu_row_count(app);
+                if (key >= 2U && key <= 10U) {
+                    uint32_t row = key - 2U;
+                    if (row < rows &&
+                        welcome_file_manager_menu_row_enabled(app, row)) {
+                        uint16_t action =
+                            welcome_file_manager_menu_action_at(app, row);
+                        if (action != OS_MENU_ACTION_NONE)
+                            welcome_file_manager_menu_dispatch(app, action);
+                    }
+                } else if (key == 25U &&
+                           welcome_file_manager_menu_has_action(
+                               app, OS_MENU_ACTION_PROPERTIES)) {
+                    welcome_file_manager_menu_dispatch(app,
+                                                       OS_MENU_ACTION_PROPERTIES);
+                } else if (app->file_manager_modern_ui) {
+                    uint16_t action = OS_MENU_ACTION_NONE;
+                    if (key == 24U) action = OS_MENU_ACTION_OPEN;
+                    else if (key == 17U) action = OS_MENU_ACTION_OPEN_WITH_DEFAULT;
+                    else if (key == 19U) action = OS_MENU_ACTION_REFRESH;
+                    else if (key == 31U) action = OS_MENU_ACTION_SORT;
+                    else if (key == 47U) action = OS_MENU_ACTION_VIEW_TOGGLE;
+                    if (action != OS_MENU_ACTION_NONE &&
+                        welcome_file_manager_menu_has_action(app, action))
+                        welcome_file_manager_menu_dispatch(app, action);
+                }
             } else if (app->file_manager_action == FILE_ACTION_PROPERTIES) {
                 if (key == 28U) welcome_file_manager_close_action(app);
             } else if (key == 28U) {
@@ -13812,6 +14787,11 @@ static void welcome_cleanup(welcome_app_t *app) {
     if (app->file_clipboard_pending_offer)
         wl_data_offer_destroy(app->file_clipboard_pending_offer);
     if (app->file_clipboard_offer) wl_data_offer_destroy(app->file_clipboard_offer);
+    if (app->file_drag_offer) wl_data_offer_destroy(app->file_drag_offer);
+    if (app->file_drag_finish_offer)
+        wl_data_offer_destroy(app->file_drag_finish_offer);
+    if (app->file_drag_source)
+        wl_data_source_destroy(app->file_drag_source);
     if (app->text_input) {
         zwp_text_input_v3_disable(app->text_input);
         zwp_text_input_v3_commit(app->text_input);
@@ -13871,6 +14851,8 @@ int main(int argc, char **argv) {
     app.settings_menu_anchor_x = -1;
     app.settings_menu_anchor_y = -1;
     app.file_clipboard_read_fd = -1;
+    app.file_drag_x = -1;
+    app.file_drag_y = -1;
     app.desktop_endpoint_handle = -1;
     app.time_format_endpoint_handle = -1;
     app.appearance_endpoint_handle = -1;
@@ -14269,6 +15251,7 @@ int main(int argc, char **argv) {
     free(app.transfer_job.sources);
     welcome_cleanup(&app);
     free(app.file_manager_transfer_paths);
+    free(app.file_drag_paths);
     free(app.file_clipboard_buffer);
     free(app.file_manager_bmp_bytes);
     free(app.file_manager_entries);

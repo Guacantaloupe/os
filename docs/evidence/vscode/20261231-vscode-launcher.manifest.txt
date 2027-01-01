@@ -1,0 +1,29 @@
+x86-64 Linux VS Code 1.151.1 launcher
+Target: x86_64 Linux static ET_EXEC (no PT_INTERP)
+glibc baseline: libc6 2.39-0ubuntu8.14 (amd64)
+Launcher (vscode-version) SHA-256: 54D24CD476A4CBB9158894441BE5732EBC247E1088CA2F4DBFA5BA773A809625
+Mode: headless code --version (ELECTRON_RUN_AS_NODE=1)
+Data image: independent /root/linux-apps-data-gpt.img at /data
+VS Code root: /data/vscode/app (official tar.gz tree, unmodified)
+Runtime: /data/linux-runtime (Ubuntu 24.04 closure, Mesa, fonts, XKB, MIME, CA)
+Boot module: linux:smoke
+Data/write dirs: /data/users/vscode/{config,cache,share,data,extensions,run,tmp,work}
+Flags: --no-sandbox --disable-dev-shm-usage --ozone-platform=wayland
+Flags: --password-store=basic --skip-welcome --skip-release-notes --disable-updates --disable-telemetry
+Flags: --disable-workspace-trust --new-window --user-data-dir=/data/users/vscode/data --extensions-dir=/data/users/vscode/extensions
+Expected version markers: linux-vscode: code-version PASS; 1.151.1; 5333c1dd...; x64
+Expected GUI markers: linux-vscode: GUI wayland socket ready; GUI launching; GUI window log ready; GUI exit status 0; vs-code-gui-exit PASS
+The launcher supplies the guest window-log marker; the QMP wrapper supplies window/menu/input/close markers and screenshots.
+Launcher (vscode-gui) SHA-256: 38EFBB26558782FCD9BB45E01404F601D8F42CC9CFD5D2BCACBC1D55EA3790F5
+Mode: Wayland GUI; software GPU by default; VSCODE_GPU=1 opts into GPU
+Data image: independent /root/linux-apps-data-gpt.img at /data
+VS Code root: /data/vscode/app (official tar.gz tree, unmodified)
+Runtime: /data/linux-runtime (Ubuntu 24.04 closure, Mesa, fonts, XKB, MIME, CA)
+Boot module: linux:smoke
+Data/write dirs: /data/users/vscode/{config,cache,share,data,extensions,run,tmp,work}
+Flags: --no-sandbox --disable-dev-shm-usage --ozone-platform=wayland
+Flags: --password-store=basic --skip-welcome --skip-release-notes --disable-updates --disable-telemetry
+Flags: --disable-workspace-trust --new-window --user-data-dir=/data/users/vscode/data --extensions-dir=/data/users/vscode/extensions
+Expected version markers: linux-vscode: code-version PASS; 1.151.1; 5333c1dd...; x64
+Expected GUI markers: linux-vscode: GUI wayland socket ready; GUI launching; GUI window log ready; GUI exit status 0; vs-code-gui-exit PASS
+The launcher supplies the guest window-log marker; the QMP wrapper supplies window/menu/input/close markers and screenshots.

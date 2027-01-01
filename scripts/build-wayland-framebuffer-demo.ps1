@@ -91,6 +91,8 @@ if ($OutputDirectory) {
     $output = Join-Path $OutputDirectory 'os-wayland-framebuffer-demo.elf'
 }
 $object = [IO.Path]::ChangeExtension($output, '.o')
+$compositorFileTransferObject = [IO.Path]::ChangeExtension($output, '.file-transfer.o')
+$compositorFileClipboardObject = [IO.Path]::ChangeExtension($output, '.file-clipboard.o')
 $protocolObject = [IO.Path]::ChangeExtension($output, '-xdg-shell-protocol.o')
 $viewportProtocolObject = [IO.Path]::ChangeExtension($output, '-viewport-protocol.o')
 $fractionalScaleProtocolObject = [IO.Path]::ChangeExtension(
@@ -465,11 +467,23 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     '-c' $tabletV2ProtocolSource '-o' $tabletV2ProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
+    '-c' 'kernel/user/desktop_file_transfer.c' '-o' $compositorFileTransferObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
+    '-c' 'kernel/user/desktop_file_clipboard.c' '-o' $compositorFileClipboardObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
 & $clang "--target=$target" '-fuse-ld=lld' '-nostdlib' `
     '-pie' '-Wl,-e,_start' '-Wl,--dynamic-linker,/lib/ld.so' `
     '-Wl,-z,now' '-Wl,-rpath,/lib' `
     (Join-Path $mlibcBuild 'sysdeps/linux/Scrt1.o') `
-    (Join-Path $mlibcBuild 'sysdeps/linux/crti.o') $object @sessionLockObjects $protocolObject `
+    (Join-Path $mlibcBuild 'sysdeps/linux/crti.o') $object $compositorFileTransferObject $compositorFileClipboardObject @sessionLockObjects $protocolObject `
     $viewportProtocolObject $fractionalScaleProtocolObject `
     $textInputProtocolObject $inputMethodV2ProtocolObject `
     $xdgForeignProtocolObject `

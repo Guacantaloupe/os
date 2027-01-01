@@ -1,0 +1,98 @@
+linux-vscode: launcher start
+linux-vscode: mode gui
+linux-vscode: env HOME=/data/users/vscode
+linux-vscode: env USER=vscode
+linux-vscode: env LOGNAME=vscode
+linux-vscode: env TMPDIR=/data/users/vscode/tmp
+linux-vscode: env XDG_CONFIG_HOME=/data/users/vscode/config
+linux-vscode: env XDG_CACHE_HOME=/data/users/vscode/cache
+linux-vscode: env XDG_DATA_HOME=/data/users/vscode/share
+linux-vscode: env XDG_RUNTIME_DIR=/data/users/vscode/run
+linux-vscode: env XDG_DATA_DIRS=/data/linux-runtime/share:/data/vscode/app
+linux-vscode: env PATH=/data/vscode/app:/data/vscode/app/bin:/usr/bin:/bin
+linux-vscode: env LANG=C.UTF-8
+linux-vscode: env LC_ALL=C.UTF-8
+linux-vscode: env LOCPATH=/data/linux-runtime/locale
+linux-vscode: env FONTCONFIG_FILE=/data/linux-runtime/fonts/fonts.conf
+linux-vscode: env FONTCONFIG_PATH=/data/linux-runtime/fonts
+linux-vscode: env XKB_CONFIG_ROOT=/data/linux-runtime/share/xkb
+linux-vscode: env GDK_PIXBUF_MODULE_FILE=/data/linux-runtime/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache
+linux-vscode: env GTK_IM_MODULE_FILE=/data/linux-runtime/lib/gtk-3.0/3.0.0/immodules.cache
+linux-vscode: env GIO_EXTRA_MODULES=/data/linux-runtime/lib/gio/modules
+linux-vscode: env GSETTINGS_SCHEMA_DIR=/data/linux-runtime/share/glib-2.0/schemas
+linux-vscode: env SSL_CERT_FILE=/data/linux-runtime/etc/ssl/certs/ca-certificates.crt
+linux-vscode: env LD_LIBRARY_PATH=/data/linux-runtime/mesa:/data/linux-runtime/lib:/data/linux-runtime/lib/nss:/data/vscode/app
+linux-vscode: env EGL_PLATFORM=wayland
+linux-vscode: env __EGL_VENDOR_LIBRARY_FILENAMES=/data/linux-runtime/mesa/egl_vendor.json
+linux-vscode: env EGL_VENDOR_LIBRARY_FILENAMES=/data/linux-runtime/mesa/egl_vendor.json
+linux-vscode: env LIBGL_DRIVERS_PATH=/data/linux-runtime/mesa/dri
+linux-vscode: env GBM_BACKENDS_PATH=/data/linux-runtime/mesa/gbm
+linux-vscode: env MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
+linux-vscode: env GDK_BACKEND=wayland
+linux-vscode: env WAYLAND_DISPLAY=/mnt/wslg/runtime-dir/wayland-0
+linux-vscode: env ELECTRON_OZONE_PLATFORM_HINT=wayland
+linux-vscode: preflight PASS
+linux-vscode: GUI waiting for /mnt/wslg/runtime-dir/wayland-0
+linux-vscode: GUI wayland socket ready
+linux-vscode: GUI software GPU (--disable-gpu)
+linux-vscode: GUI open file /data/users/vscode/work/hello.txt
+linux-vscode: launching /data/vscode/app/code
+[9279:1231/193222.442380:ERROR:ui/ozone/platform/wayland/common/drm_render_node_path_finder.cc:45] drmGetDevices2() has not found any devices: No such file or directory (2)
+[9279:1231/193222.477859:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[9279:1231/193222.652233:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[9279:1231/193222.652303:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[9279:1231/193222.652321:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[9279:1231/193222.666891:ERROR:dbus/object_proxy.cc:589] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[9279:1231/193222.666986:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")
+[9279:1231/193222.669660:ERROR:dbus/object_proxy.cc:589] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: 
+[9306:1231/193222.678163:ERROR:ui/ozone/platform/wayland/common/drm_render_node_path_finder.cc:45] drmGetDevices2() has not found any devices: No such file or directory (2)
+[90m[main 2027-01-01T00:32:22.717Z][0m [node-compile-cache] main: packaged cache enabled (status: enabled, configured: /data/vscode/app/resources/app/node-compile-cache/main, active: /data/vscode/app/resources/app/node-compile-cache/main/v24.22.3-x64-c7cbf323)
+[90m[main 2027-01-01T00:32:22.765Z][0m StorageMainService: creating application shared storage
+[9279:1231/193222.765674:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[9279:1231/193222.765708:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[9279:1231/193222.765727:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[9279:1231/193222.765744:ERROR:dbus/bus.cc:406] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory
+[9279:1231/193222.767440:ERROR:dbus/object_proxy.cc:589] Failed to call method: org.freedesktop.login1.Manager.Inhibit: object_path= /org/freedesktop/login1: unknown error type: 
+[90m[main 2027-01-01T00:32:22.842Z][0m [shared storage] Creating shared storage database at '/data/users/vscode/.vscode-shared/sharedStorage/state.vscdb' (wasCreated: true)
+[90m[main 2027-01-01T00:32:22.842Z][0m [shared storage] Initializing fallback application storage (path: /data/users/vscode/data/User/globalStorage/state.vscdb)
+[90m[main 2027-01-01T00:32:22.894Z][0m [shared storage] Fallback application storage initialized with 3 items
+[90m[main 2027-01-01T00:32:22.894Z][0m update#setState disabled
+[90m[main 2027-01-01T00:32:22.894Z][0m update#ctor - updates are disabled by the environment
+[90m[main 2027-01-01T00:32:24.193Z][0m AgentHostProcessManager: agent host started
+linux-vscode: GUI window log ready
+[90m[main 2027-01-01T00:32:57.297Z][0m Extension host with pid 9428 exited with code: 15, signal: unknown.
+[91m[main 2027-01-01T00:32:57.297Z][0m [UtilityProcess id: 1, type: extensionHost, pid: 9428]: crashed with code 15 and reason 'killed'
+[91m[main 2027-01-01T00:32:57.301Z][0m [UtilityProcessWorker]: terminated unexpectedly with code 15, signal: unknown
+[9279:1231/193257.303675:ERROR:content/browser/network_service_instance_impl.cc:721] Network service crashed or was terminated, restarting service.
+[90m[main 2027-01-01T00:32:57.307Z][0m [network process] gone - pid: 9310, exitCode: 15, crashed: true, crashedPreIPC: false
+[91m[main 2027-01-01T00:32:57.309Z][0m [UtilityProcess type: shared-process, pid: 9388]: crashed with code 15 and reason 'killed'
+[9279:1231/193257.309579:ERROR:content/browser/gpu/gpu_process_host.cc:1108] GPU process exited unexpectedly: exit_code=15
+[91m[main 2027-01-01T00:32:57.314Z][0m [UtilityProcess type: agentHost, pid: 9367]: crashed with code 15 and reason 'killed'
+[90m[main 2027-01-01T00:32:57.315Z][0m [network process] launched with pid 9605
+[9279:1231/193257.317216:ERROR:content/common/zygote/zygote_communication_linux.cc:291] Failed to send GetTerminationStatus message to zygote
+[91m[main 2027-01-01T00:32:57.319Z][0m CodeWindow: renderer process gone (reason: clean-exit, code: <unknown>)
+[9608:1231/193257.332517:ERROR:ui/ozone/platform/wayland/common/drm_render_node_path_finder.cc:45] drmGetDevices2() has not found any devices: No such file or directory (2)
+Error sending from webFrameMain:  Error: Render frame was disposed before WebFrameMain could be accessed
+    at WebFrameMain.send (node:electron/js2c/browser_init:2:109450)
+    at WebContents.send (node:electron/js2c/browser_init:2:95249)
+    at oh.send (file:///data/vscode/app/resources/app/out/mainImpl.js:39:14543)
+    at Mp.sendBuffer (file:///data/vscode/app/resources/app/out/mainImpl.js:34:15791)
+    at Mp.send (file:///data/vscode/app/resources/app/out/mainImpl.js:34:15710)
+    at Mp.sendResponse (file:///data/vscode/app/resources/app/out/mainImpl.js:34:15559)
+    at sc.value (file:///data/vscode/app/resources/app/out/mainImpl.js:35:336)
+    at x._deliver (file:///data/vscode/app/resources/app/out/mainImpl.js:31:3606)
+    at x.fire (file:///data/vscode/app/resources/app/out/mainImpl.js:31:3924)
+    at file:///data/vscode/app/resources/app/out/mainImpl.js:29:8678
+    at sc.value (file:///data/vscode/app/resources/app/out/mainImpl.js:29:6361)
+    at x._deliver (file:///data/vscode/app/resources/app/out/mainImpl.js:31:3606)
+    at x._deliverQueue (file:///data/vscode/app/resources/app/out/mainImpl.js:31:3695)
+    at x.fire (file:///data/vscode/app/resources/app/out/mainImpl.js:31:4029)
+    at sc.value (file:///data/vscode/app/resources/app/out/mainImpl.js:29:6215)
+    at x._deliver (file:///data/vscode/app/resources/app/out/mainImpl.js:31:3606)
+    at x.fire (file:///data/vscode/app/resources/app/out/mainImpl.js:31:3924)
+    at EventEmitter.de (file:///data/vscode/app/resources/app/out/mainImpl.js:29:9648)
+    at EventEmitter.emit (node:events:526:24)
+    at BrowserWindow.<anonymous> (node:electron/js2c/browser_init:2:18435)
+    at BrowserWindow.emit (node:events:514:28)
+[91m[main 2027-01-01T00:32:57.814Z][0m AgentHostProcessManager: agent host terminated unexpectedly with code 15
+[90m[main 2027-01-01T00:32:57.819Z][0m AgentHostProcessManager: agent host started

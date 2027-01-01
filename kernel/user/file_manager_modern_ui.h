@@ -73,6 +73,7 @@ typedef enum {
     OS_FM_CMD_RENAME,
     OS_FM_CMD_DELETE,
     OS_FM_CMD_ESCAPE,
+    OS_FM_CMD_SIDEBAR_MENU,     /* arg = OS_FM_PLACE_* (right click) */
     OS_FM_CMD__COUNT,
 } os_fm_command_t;
 
@@ -135,6 +136,12 @@ typedef struct {
     const char *status;
     uint32_t item_count;
     os_fm_item_t items[OS_FM_MAX_ENTRIES];
+    /* Drag feedback: the folder row or sidebar place under the pointer.  The
+     * application resolves the target to a real path before moving files. */
+    int drag_active;
+    int32_t drop_source;         /* source entry index, or -1 */
+    int32_t drop_place;          /* OS_FM_PLACE_*, or -1 */
+    int drop_current;            /* pointer is over the current folder */
 } os_fm_modern_view_t;
 
 /* --------------------------------------------------------------- strings */
@@ -525,6 +532,103 @@ static inline uint32_t os_fm_scroll_for_focus(const os_fm_modern_view_t *view,
     return scroll;
 }
 
+/* Where a drag would land.  A directory card/row targets that folder, any
+ * other point in the file list (including a file card) targets the current
+ * folder, and an enabled non-trash sidebar place targets that place. */
+typedef enum {
+    OS_FM_DROP_NONE = 0,
+    OS_FM_DROP_CURRENT,
+    OS_FM_DROP_FOLDER,
+    OS_FM_DROP_PLACE,
+} os_fm_drop_kind_t;
+
+typedef struct {
+    uint8_t kind;
+    int32_t source_index;
+    uint32_t place;
+} os_fm_drop_target_t;
+
+static inline void os_fm_drop_target_at(const os_fm_modern_view_t *view,
+                                        int32_t x, int32_t y,
+                                        os_fm_drop_target_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->source_index = -1;
+    out->place = OS_FM_PLACE_COUNT;
+    if (!view || x < 0 || y < 0 || x >= (int32_t)view->width ||
+        y >= (int32_t)view->height) return;
+    os_fm_layout_t layout;
+    os_fm_layout(view, &layout);
+    if (x >= layout.sidebar_x && x < layout.sidebar_x + layout.sidebar_w &&
+        y >= layout.sidebar_y && y < layout.sidebar_y + layout.sidebar_h) {
+        int32_t nav_scroll = (int32_t)view->nav_scroll;
+        if (nav_scroll > layout.nav_scroll_max)
+            nav_scroll = layout.nav_scroll_max;
+        if (nav_scroll < 0) nav_scroll = 0;
+        for (uint32_t place = 0; place < OS_FM_PLACE_COUNT; ++place) {
+            int32_t top = layout.place_y[place] - nav_scroll;
+            if (y < top || y >= top + layout.place_h) continue;
+            if (os_fm_place_disabled(view, place) ||
+                place == OS_FM_PLACE_TRASH) return;
+            out->kind = OS_FM_DROP_PLACE;
+            out->place = place;
+            return;
+        }
+        return;
+    }
+    if (y >= layout.header_y && y < layout.header_y + layout.header_h) {
+        if (x >= layout.location_x &&
+            x < layout.location_x + layout.location_w &&
+            y >= layout.location_y &&
+            y < layout.location_y + layout.location_h) {
+            out->kind = OS_FM_DROP_CURRENT;
+        }
+        return;
+    }
+    if (y >= layout.toolbar_y && y < layout.toolbar_y + layout.toolbar_h)
+        return;
+    if (x >= layout.list_x && x < layout.list_x + layout.list_w &&
+        y >= layout.list_y && y < layout.list_y + layout.list_h) {
+        int32_t scroll = (int32_t)view->scroll;
+        if (scroll < 0) scroll = 0;
+        os_fm_item_t items[OS_FM_MAX_ENTRIES];
+        uint32_t count = os_fm_items_build(view, items, OS_FM_MAX_ENTRIES);
+        if (count > OS_FM_MAX_ENTRIES) count = OS_FM_MAX_ENTRIES;
+        int32_t top = layout.list_y + 6 - scroll;
+        for (uint32_t i = 0; i < count; ++i) {
+            int32_t item_x = layout.list_x, item_y, item_w = layout.list_w, item_h;
+            if (view->grid_view) {
+                uint32_t col = i % (uint32_t)layout.grid_cols;
+                uint32_t row = i / (uint32_t)layout.grid_cols;
+                int32_t cell_w = (layout.list_w -
+                    (layout.grid_cols - 1) * layout.grid_gap) /
+                    layout.grid_cols;
+                item_x = layout.list_x + (int32_t)col *
+                         (cell_w + layout.grid_gap);
+                item_y = top + (int32_t)row *
+                         (layout.grid_h + layout.grid_gap);
+                item_w = cell_w;
+                item_h = layout.grid_h;
+            } else {
+                item_y = top + (int32_t)i * layout.item_h;
+                item_h = layout.item_h;
+            }
+            if (y < item_y || y >= item_y + item_h) continue;
+            if (x < item_x || x >= item_x + item_w) continue;
+            if (view->category != OS_FM_CATEGORY_ALL &&
+                !(items[i].flags & OS_FM_ITEM_FLAG_DIRECTORY)) break;
+            if (items[i].flags & OS_FM_ITEM_FLAG_DIRECTORY) {
+                out->kind = OS_FM_DROP_FOLDER;
+                out->source_index = (int32_t)items[i].source_index;
+            } else {
+                out->kind = OS_FM_DROP_CURRENT;
+            }
+            return;
+        }
+        out->kind = OS_FM_DROP_CURRENT;
+    }
+}
+
 static inline uint32_t os_fm_storage_used_percent(uint64_t total,
                                                   uint64_t available) {
     if (!total || available > total) return 0;
@@ -606,8 +710,7 @@ static inline os_fm_command_t os_fm_pointer(const os_fm_modern_view_t *view,
             return OS_FM_CMD_SEARCH_CLEAR;
         return OS_FM_CMD_SEARCH_FOCUS;
     }
-    if (button != 2 &&
-        x >= layout.sidebar_x && x < layout.sidebar_x + layout.sidebar_w &&
+    if (x >= layout.sidebar_x && x < layout.sidebar_x + layout.sidebar_w &&
         y >= layout.sidebar_y && y < layout.sidebar_y + layout.sidebar_h) {
         int32_t nav_scroll = (int32_t)view->nav_scroll;
         if (nav_scroll > layout.nav_scroll_max)
@@ -619,7 +722,8 @@ static inline os_fm_command_t os_fm_pointer(const os_fm_modern_view_t *view,
                 if (os_fm_place_disabled(view, place))
                     return OS_FM_CMD_NONE;
                 if (argument) *argument = (int32_t)place;
-                return OS_FM_CMD_PLACE;
+                return button == 2 ? OS_FM_CMD_SIDEBAR_MENU
+                                   : OS_FM_CMD_PLACE;
             }
         }
         return OS_FM_CMD_NONE;
@@ -1218,6 +1322,15 @@ static inline void os_fm_modern_render(const os_fm_modern_view_t *view,
             os_fluent2_fill_round_rect(&canvas, layout.sidebar_x + 8, top + 2,
                 (uint32_t)(layout.sidebar_w - 16),
                 (uint32_t)(layout.place_h - 4), 9, palette.selected);
+        if (view->drag_active && !disabled &&
+            view->drop_place == (int32_t)place) {
+            os_fluent2_fill_round_rect(&canvas, layout.sidebar_x + 8, top + 2,
+                (uint32_t)(layout.sidebar_w - 16),
+                (uint32_t)(layout.place_h - 4), 9, palette.control_hover);
+            os_fluent2_stroke_round_rect(&canvas, layout.sidebar_x + 8, top + 2,
+                (uint32_t)(layout.sidebar_w - 16),
+                (uint32_t)(layout.place_h - 4), 9, 2U, palette.brand);
+        }
         int32_t tile_x = layout.sidebar_x + 20;
         int32_t tile_y = top + (layout.place_h - 32) / 2;
         os_fm_draw_icon_tile(&canvas, tile_x, tile_y, 32,
@@ -1389,6 +1502,17 @@ static inline void os_fm_modern_render(const os_fm_modern_view_t *view,
                     (uint32_t)(draw_x1 - draw_x),
                     (uint32_t)(draw_y1 - draw_y), 14, 1U,
                     selected ? palette.brand : palette.stroke_subtle);
+                if (view->drag_active && view->drop_source >= 0 &&
+                    (int32_t)items[i].source_index == view->drop_source &&
+                    (items[i].flags & OS_FM_ITEM_FLAG_DIRECTORY)) {
+                    os_fluent2_fill_round_rect(&canvas, draw_x, draw_y,
+                        (uint32_t)(draw_x1 - draw_x),
+                        (uint32_t)(draw_y1 - draw_y), 14,
+                        palette.control_hover);
+                    os_fluent2_stroke_round_rect(&canvas, draw_x, draw_y,
+                        (uint32_t)(draw_x1 - draw_x),
+                        (uint32_t)(draw_y1 - draw_y), 14, 3U, palette.brand);
+                }
                 if (y >= layout.list_y && y + h <= layout.list_y + layout.list_h) {
                     int32_t tile = 48;
                     int32_t tile_x = x + (w - tile) / 2;
@@ -1423,6 +1547,17 @@ static inline void os_fm_modern_render(const os_fm_modern_view_t *view,
                     (uint32_t)(draw_x1 - draw_x),
                     (uint32_t)(draw_y1 - draw_y), 10, 1U,
                     selected ? palette.brand : palette.stroke_subtle);
+                if (view->drag_active && view->drop_source >= 0 &&
+                    (int32_t)items[i].source_index == view->drop_source &&
+                    (items[i].flags & OS_FM_ITEM_FLAG_DIRECTORY)) {
+                    os_fluent2_fill_round_rect(&canvas, draw_x, draw_y,
+                        (uint32_t)(draw_x1 - draw_x),
+                        (uint32_t)(draw_y1 - draw_y), 10,
+                        palette.control_hover);
+                    os_fluent2_stroke_round_rect(&canvas, draw_x, draw_y,
+                        (uint32_t)(draw_x1 - draw_x),
+                        (uint32_t)(draw_y1 - draw_y), 10, 3U, palette.brand);
+                }
                 if (y >= layout.list_y && y + h <= layout.list_y + layout.list_h) {
                     os_fm_draw_icon_tile(&canvas, x + 8, y + 10, 36,
                         os_fm_kind_color(items[i].kind));
@@ -1446,6 +1581,13 @@ static inline void os_fm_modern_render(const os_fm_modern_view_t *view,
             }
         }
     }
+
+    /* Dropping on the list background or the location field moves into the
+     * current folder. */
+    if (view->drag_active && view->drop_current)
+        os_fluent2_stroke_round_rect(&canvas, layout.list_x, layout.list_y,
+            (uint32_t)layout.list_w, (uint32_t)layout.list_h, 12, 3U,
+            palette.brand);
 
     /* Status/footer line.  Counts reflect the filtered view; non-count
      * application status (errors, search editing) takes precedence. */

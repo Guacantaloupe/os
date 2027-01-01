@@ -54,6 +54,8 @@
 #define GUI_LOG HOME_DIR "/vlc-gui.log"
 #define QT_PLUGIN_DIR VLC_LIB "/qt5/plugins"
 #define QT_PLATFORM_DIR QT_PLUGIN_DIR "/platforms"
+#define QT_MIN_PLUGIN_DIR VLC_LIB "/qt5/plugins-min"
+#define QT_MIN_PLATFORM_DIR QT_MIN_PLUGIN_DIR "/platforms"
 #endif
 #define PROBE_RATE 44100U
 #define PROBE_SAMPLES 11025U
@@ -114,6 +116,19 @@ static void set_env(const char *name, const char *value)
     printf("linux-vlc: env %s=%s\n", name, value);
     fflush(stdout);
 }
+
+#if defined(VLC_WAYLAND_GUI)
+static void set_gui_env(void)
+{
+    set_env("QT_PLUGIN_PATH", QT_MIN_PLUGIN_DIR);
+    set_env("QT_QPA_PLATFORM_PLUGIN_PATH", QT_MIN_PLATFORM_DIR);
+    set_env("QT_QPA_PLATFORM", "wayland");
+    set_env("QT_XKB_CONFIG_ROOT", "/data/blender/share/xkb");
+    set_env("WAYLAND_DISPLAY", WAYLAND_SOCKET);
+    set_env("XDG_SESSION_TYPE", "wayland");
+    set_env("EGL_PLATFORM", "wayland");
+}
+#endif
 
 static void put_le16(unsigned char *out, unsigned value)
 {
@@ -291,6 +306,9 @@ static int preflight(void)
         QT_PLUGIN_DIR "/wayland-shell-integration/libxdg-shell.so",
         QT_PLUGIN_DIR "/wayland-decoration-client/libbradient.so",
         QT_PLUGIN_DIR "/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so",
+        QT_MIN_PLATFORM_DIR "/libqwayland-generic.so",
+        QT_MIN_PLUGIN_DIR "/wayland-shell-integration/libxdg-shell.so",
+        QT_MIN_PLUGIN_DIR "/wayland-decoration-client/libbradient.so",
     };
     for (size_t i = 0; i < sizeof(gui_required) / sizeof(gui_required[0]); ++i) {
         struct stat info;
@@ -349,32 +367,46 @@ static char *read_whole_file(const char *path)
 /* Start VLC's Qt interface, wait for the log to prove the Wayland Qt
  * interface actually initialized, then remain blocked until the user closes
  * the window (normally through QMP input). */
+#define GUI_LOG_LIMIT (4U * 1024U * 1024U)
+static char gui_log_buffer[GUI_LOG_LIMIT + 1U];
+
 static int run_vlc_gui(char *const argv[], const char *capture)
 {
-    pid_t child = fork();
+    int pipefd[2];
+    pid_t child;
     int status = 0;
     int reaped = 0;
+    int eof = 0;
     int window_seen = 0;
+    size_t used = 0;
 
-    if (child < 0) {
-        printf("linux-vlc: fork failed: %s\n", strerror(errno));
+    if (pipe(pipefd) != 0) {
+        printf("linux-vlc: pipe failed: %s\n", strerror(errno));
         fflush(stdout);
         return -1;
     }
+    int pipe_flags = fcntl(pipefd[0], F_GETFL, 0);
+    if (pipe_flags >= 0)
+        (void)fcntl(pipefd[0], F_SETFL, pipe_flags | O_NONBLOCK);
+
+    child = fork();
+    if (child < 0) {
+        printf("linux-vlc: fork failed: %s\n", strerror(errno));
+        fflush(stdout);
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return -1;
+    }
     if (child == 0) {
-        int fd = open(capture, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd < 0) {
-            printf("linux-vlc: cannot open GUI log %s: %s\n", capture,
-                   strerror(errno));
-            fflush(stdout);
-            _exit(125);
-        }
-        if (dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0) {
+        close(pipefd[0]);
+        if (dup2(pipefd[1], STDOUT_FILENO) < 0 ||
+            dup2(pipefd[1], STDERR_FILENO) < 0) {
             printf("linux-vlc: dup2 failed: %s\n", strerror(errno));
             fflush(stdout);
             _exit(125);
         }
-        close(fd);
+        if (pipefd[1] != STDOUT_FILENO && pipefd[1] != STDERR_FILENO)
+            close(pipefd[1]);
         if (chdir(HOME_DIR) != 0) {
             printf("linux-vlc: chdir home failed: %s\n", strerror(errno));
             fflush(stdout);
@@ -385,48 +417,65 @@ static int run_vlc_gui(char *const argv[], const char *capture)
         fflush(stdout);
         _exit(127);
     }
+    close(pipefd[1]);
+    gui_log_buffer[0] = '\0';
 
-    for (unsigned i = 0; i < 240; ++i) {
-        char *text = read_whole_file(capture);
-        if (text != NULL) {
-            if (strstr(text, "using interface module \"qt\"") != NULL) {
-                window_seen = 1;
-                free(text);
-                break;
+    while (!reaped || !eof) {
+        char chunk[4096];
+        ssize_t count;
+        while ((count = read(pipefd[0], chunk, sizeof(chunk))) > 0) {
+            size_t take = (size_t)count;
+            if (take > GUI_LOG_LIMIT - used)
+                take = GUI_LOG_LIMIT - used;
+            if (take) {
+                memcpy(gui_log_buffer + used, chunk, take);
+                used += take;
+                gui_log_buffer[used] = '\0';
             }
-            free(text);
+            if (!window_seen &&
+                strstr(gui_log_buffer,
+                       "using interface module \"qt\"") != NULL) {
+                window_seen = 1;
+                printf("linux-vlc: GUI window ready\n");
+                fflush(stdout);
+            }
         }
-        pid_t polled = waitpid(child, &status, WNOHANG);
-        if (polled == child) {
-            reaped = 1;
-            break;
-        }
-        if (polled < 0) {
-            printf("linux-vlc: waitpid poll failed: %s\n", strerror(errno));
+        if (count == 0) eof = 1;
+        else if (errno != EAGAIN && errno != EINTR) {
+            printf("linux-vlc: GUI pipe read failed: %s\n", strerror(errno));
             fflush(stdout);
             break;
         }
-        usleep(250000);
+        if (!reaped) {
+            pid_t polled = waitpid(child, &status, WNOHANG);
+            if (polled == child) {
+                reaped = 1;
+            } else if (polled < 0) {
+                printf("linux-vlc: waitpid poll failed: %s\n",
+                       strerror(errno));
+                fflush(stdout);
+                break;
+            }
+        }
+        if (!reaped || !eof) usleep(100000);
     }
+    close(pipefd[0]);
     if (!reaped && waitpid(child, &status, 0) != child) {
         printf("linux-vlc: waitpid failed: %s\n", strerror(errno));
         fflush(stdout);
         return -1;
     }
+    /* Do not touch the VFS while VLC is running: the launcher writes the
+     * captured log only after the child has exited. */
+    FILE *log_file = fopen(capture, "wb");
+    if (log_file != NULL) {
+        if (used) (void)fwrite(gui_log_buffer, 1, used, log_file);
+        (void)fclose(log_file);
+    }
     if (!window_seen) {
-        char *text = read_whole_file(capture);
-        if (text != NULL) {
-            if (strstr(text, "using interface module \"qt\"") != NULL)
-                window_seen = 1;
-            free(text);
-        }
-    }
-    if (window_seen) {
-        printf("linux-vlc: GUI window ready\n");
-    } else {
         printf("linux-vlc: GUI window marker missing\n");
+        fflush(stdout);
     }
-    fflush(stdout);
 
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) {
@@ -621,16 +670,17 @@ int main(int argc, char **argv)
     set_env("XKB_CONFIG_ROOT", "/data/blender/share/xkb");
     set_env("XKB_DEFAULT_LAYOUT", "us");
     unsetenv("DISPLAY");
-#if defined(VLC_WAYLAND_GUI)
-    set_env("QT_PLUGIN_PATH", QT_PLUGIN_DIR);
-    set_env("QT_QPA_PLATFORM_PLUGIN_PATH", QT_PLATFORM_DIR);
-    set_env("QT_QPA_PLATFORM", "wayland");
-    set_env("QT_XKB_CONFIG_ROOT", "/data/blender/share/xkb");
-    set_env("WAYLAND_DISPLAY", WAYLAND_SOCKET);
-    set_env("XDG_SESSION_TYPE", "wayland");
-    set_env("EGL_PLATFORM", "wayland");
-#else
     unsetenv("WAYLAND_DISPLAY");
+#if defined(VLC_WAYLAND_GUI)
+    /* Keep the version/preflight phase independent of Qt.  The Wayland QPA
+     * environment is installed only after the launcher has verified the
+     * compositor socket, immediately before starting the GUI. */
+    unsetenv("QT_PLUGIN_PATH");
+    unsetenv("QT_QPA_PLATFORM_PLUGIN_PATH");
+    unsetenv("QT_QPA_PLATFORM");
+    unsetenv("QT_XKB_CONFIG_ROOT");
+    unsetenv("XDG_SESSION_TYPE");
+    unsetenv("EGL_PLATFORM");
 #endif
 
     if (preflight() != 0) {
@@ -664,11 +714,18 @@ int main(int argc, char **argv)
 #elif defined(VLC_WAYLAND_GUI)
     {
         char *const version_argv[] = {
-            (char *)"vlc", (char *)"--no-color", (char *)"--version", NULL
+            (char *)"vlc",
+            (char *)"--no-color",
+            (char *)"--no-plugins-scan",
+            (char *)"--intf", (char *)"dummy",
+            (char *)"--no-dbus",
+            (char *)"--version",
+            NULL
         };
         char *const gui_argv[] = {
             (char *)"vlc",
             (char *)"--no-color",
+            (char *)"--no-plugins-scan",
             (char *)"-vv",
             (char *)"--intf", (char *)"qt",
             (char *)"--no-dbus",
@@ -706,14 +763,6 @@ int main(int argc, char **argv)
         }
         fflush(stdout);
 
-        status = run_vlc(version_argv, NULL);
-        printf("linux-vlc: vlc --version exit status %d\n", status);
-        fflush(stdout);
-        if (status != 0) {
-            marker(RESULT_MARKER " FAILED\n");
-            return status < 0 ? 3 : status;
-        }
-
         printf("linux-vlc: GUI waiting for %s\n", WAYLAND_SOCKET);
         fflush(stdout);
         if (wait_for_path(WAYLAND_SOCKET, 240) != 0) {
@@ -724,6 +773,21 @@ int main(int argc, char **argv)
         }
         printf("linux-vlc: GUI wayland socket ready\n");
         fflush(stdout);
+
+        printf("linux-vlc: GUI version QT_QPA_PLATFORM=%s WAYLAND_DISPLAY=%s "
+               "QT_PLUGIN_PATH=%s\n",
+               getenv("QT_QPA_PLATFORM") ? getenv("QT_QPA_PLATFORM") : "(unset)",
+               getenv("WAYLAND_DISPLAY") ? getenv("WAYLAND_DISPLAY") : "(unset)",
+               getenv("QT_PLUGIN_PATH") ? getenv("QT_PLUGIN_PATH") : "(unset)");
+        fflush(stdout);
+        status = run_vlc(version_argv, NULL);
+        printf("linux-vlc: vlc --version exit status %d\n", status);
+        fflush(stdout);
+        if (status != 0) {
+            marker(RESULT_MARKER " FAILED\n");
+            return status < 0 ? 3 : status;
+        }
+        set_gui_env();
 
         status = run_vlc_gui(gui_argv, GUI_LOG);
         exit_code = status;

@@ -1,0 +1,41 @@
+linux-vscode: launcher start
+linux-vscode: mode version
+linux-vscode: env HOME=/data/users/vscode
+linux-vscode: env USER=vscode
+linux-vscode: env LOGNAME=vscode
+linux-vscode: env TMPDIR=/data/users/vscode/tmp
+linux-vscode: env XDG_CONFIG_HOME=/data/users/vscode/config
+linux-vscode: env XDG_CACHE_HOME=/data/users/vscode/cache
+linux-vscode: env XDG_DATA_HOME=/data/users/vscode/share
+linux-vscode: env XDG_RUNTIME_DIR=/data/users/vscode/run
+linux-vscode: env XDG_DATA_DIRS=/data/linux-runtime/share:/data/vscode/app
+linux-vscode: env PATH=/data/vscode/app:/data/vscode/app/bin:/usr/bin:/bin
+linux-vscode: env LANG=C.UTF-8
+linux-vscode: env LC_ALL=C.UTF-8
+linux-vscode: env LOCPATH=/data/linux-runtime/locale
+linux-vscode: env FONTCONFIG_FILE=/data/linux-runtime/fonts/fonts.conf
+linux-vscode: env FONTCONFIG_PATH=/data/linux-runtime/fonts
+linux-vscode: env XKB_CONFIG_ROOT=/data/linux-runtime/share/xkb
+linux-vscode: env GDK_PIXBUF_MODULE_FILE=/data/linux-runtime/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache
+linux-vscode: env GTK_IM_MODULE_FILE=/data/linux-runtime/lib/gtk-3.0/3.0.0/immodules.cache
+linux-vscode: env GIO_EXTRA_MODULES=/data/linux-runtime/lib/gio/modules
+linux-vscode: env GSETTINGS_SCHEMA_DIR=/data/linux-runtime/share/glib-2.0/schemas
+linux-vscode: env SSL_CERT_FILE=/data/linux-runtime/etc/ssl/certs/ca-certificates.crt
+linux-vscode: env LD_LIBRARY_PATH=/data/linux-runtime/mesa:/data/linux-runtime/lib:/data/linux-runtime/lib/nss:/data/vscode/app
+linux-vscode: env EGL_PLATFORM=wayland
+linux-vscode: env __EGL_VENDOR_LIBRARY_FILENAMES=/data/linux-runtime/mesa/egl_vendor.json
+linux-vscode: env EGL_VENDOR_LIBRARY_FILENAMES=/data/linux-runtime/mesa/egl_vendor.json
+linux-vscode: env LIBGL_DRIVERS_PATH=/data/linux-runtime/mesa/dri
+linux-vscode: env GBM_BACKENDS_PATH=/data/linux-runtime/mesa/gbm
+linux-vscode: env MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
+linux-vscode: env GDK_BACKEND=wayland
+linux-vscode: env WAYLAND_DISPLAY=/os-wayland-0
+linux-vscode: env ELECTRON_OZONE_PLATFORM_HINT=wayland
+linux-vscode: preflight PASS
+linux-vscode: env ELECTRON_RUN_AS_NODE=1
+linux-vscode: launching /data/vscode/app/code /data/vscode/app/resources/app/out/cli.js --version
+1.151.1
+5333c1dd678257d8b3d71cbd683e0923ad2d3d0d
+x64
+linux-vscode: code --version exit status 0
+linux-vscode: code-version PASS

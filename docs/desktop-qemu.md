@@ -167,26 +167,59 @@ are written under `build/qemu-x86-desktop-session-*.log`.
 
 The desktop starts with a File Manager shortcut. Right-click an empty area and
 choose **Add app shortcut** to select a built-in or installed OS application.
-Click an icon to select it, double-click or press Enter to open it, and drag
-it to another grid cell to move it. Dropping onto an occupied cell swaps the
-two shortcuts. Right-click an icon for Open and Remove shortcut. Arrow keys
-move the selection, Delete removes the shortcut, and Escape clears selection.
-Removing a shortcut leaves the application installed.
+Click an icon to select it, double-click or press Enter to open it, or drag it
+to a free position. Dragging follows the pointer, shows the selected icon and a
+snapped target outline, snaps to an 8-pixel lattice, stays above the dock, and
+moves to the nearest free position when the drop would overlap another icon.
+A drop on the legacy grid cell of an empty slot maps to that slot and keeps the
+old `Desktop shortcut moved A to B` behaviour. Right-click an application icon
+for Open, Remove shortcut and Pin/Unpin from Dock. Right-click a file/folder for
+Open, Show in File Manager, Move to Trash, Cut, Copy, Paste, Rename and
+Properties; Cut/Copy/Rename/Properties open File Manager with the real item
+action active, and Paste reads the real file clipboard. Arrow keys move the
+selection, Delete removes the shortcut, and Escape clears selection. Removing a
+shortcut leaves the application installed. The empty-area menu adds Paste, New
+text document and Open Terminal to the existing Refresh, System Settings, File
+Manager, Add app shortcut, Open desktop folder, New folder and **Arrange desktop
+icons** entries.
 
 The layout is saved in two checksummed records under `/data/system` when the
-data volume is available. Without it, changes last for the current session.
-Files and folders in `/data/home/Desktop` appear as desktop icons. If the data
-home is unavailable, the desktop uses `/ext/home/Desktop`. Right-click an
-empty area to open the desktop folder or create a folder. Right-click a file
-or folder to open it, reveal it in File Manager, or move it to Trash after
-confirmation. Dragging changes its grid position. Hidden entries and symbolic
-links are not displayed. The grid has 64 shared slots for files and shortcuts.
-File positions are saved on the data volume. Opening a regular file uses the
-available native handlers, and unsupported files are selected in File Manager.
+data volume is available, with `/ext/system` as the fallback when `/data` is
+absent; without either directory changes last for the current session.
+The record version is 2 and includes each icon's free x/y beside its identity;
+version 1 records migrate with entries intact and grid-default positions. The
+compositor logs `Desktop icon position slot=... x=... y=...` for every restored
+icon and clamps/re-resolves positions after an output-size change. Files and
+folders in `/data/home/Desktop` appear as desktop icons. If the data home is
+unavailable, the desktop uses `/ext/home/Desktop`. Right-click an empty area to
+open the desktop folder, create a folder/file, or paste the file clipboard.
+Right-click a file or folder to open it, reveal it in File Manager, move it to
+Trash, or start Cut/Copy/Rename/Properties in File Manager. Hidden entries and
+symbolic links are not displayed. There are 64 shared slots
+for files and shortcuts. Opening a regular file uses the available native
+handlers, and unsupported files are selected in File Manager.
 
-Run `.\scripts\test-desktop-icon-layout-host.ps1` for layout validation
-and `.\scripts\test-desktop-icons-qemu.ps1` for creation, drag, double-click,
-removal and recovery across three boots using a disposable data image.
-Run `.\scripts\test-desktop-file-icons-host.ps1` for file layout checks and
+Desktop files can be dragged onto a File Manager window: the compositor starts
+a real data-device drag offering `text/uri-list`; the File Manager lights the
+folder card under the pointer and moves the file there. Dragging File Manager
+items onto the desktop background (or a desktop folder icon) moves them into
+`/data/home/Desktop` (or that folder). Same-directory drops are no-ops and an
+existing destination name is never overwritten.
+
+Run `.\scripts\test-desktop-icon-layout-host.ps1`,
+`.\scripts\test-desktop-icon-positions-host.ps1` and
+`.\scripts\test-desktop-file-drag-host.ps1` for free-position/policy logic.
+Run `.\scripts\test-desktop-icons-qemu.ps1` for creation, legacy drag,
+double-click, removal and recovery across three boots, and
 `.\scripts\test-desktop-files-qemu.ps1` for file opening, movement, trash and
-recovery across three boots.
+recovery. `.\scripts\test-desktop-file-dnd-qemu.ps1 -StageOnly` prepares the
+fresh-`/data` QMP wrapper for free-position persistence, both drag directions
+and right-click checks. The resume phase additionally opens the desktop
+empty-area and icon menus, File Manager item/empty/sidebar menus and the Dock
+window menu, saves screenshots, and exercises Refresh and Activate window
+through the real menu key path. The menu model is covered by
+`.\scripts\test-desktop-context-menu-host.ps1`. At the time of this note the
+four-phase QMP and right-click checks were still waiting for the single QEMU
+slot; an earlier drag run stopped inside the File Manager because the QMP
+relative pointer lagged during the client drag and its target is now a closer
+desktop strip above the window with slower pointer steps.

@@ -16,6 +16,17 @@
 #define OS_LINUX_SYS_DISPLAY_PRESENT_RECT 0x7fff0007UL
 /* Trusted compositor only. See session_credential.h for the record ABI. */
 #define OS_LINUX_SYS_SESSION_CREDENTIAL 0x7fff0008UL
+/* Trusted compositor only. Single-account store; see user_account.h. */
+#define OS_LINUX_SYS_USER_ACCOUNT 0x7fff0009UL
+/* Trusted compositor only. Boot-health/update verification state; see
+ * system_boot.h. */
+#define OS_LINUX_SYS_SYSTEM_BOOT 0x7fff000aUL
+/* Trusted compositor only. action: 0 = power off, 1 = restart. The kernel
+ * flushes block devices and then uses ACPI S5/reset (x86_64) or PSCI
+ * (AArch64). This call does not return. */
+#define OS_LINUX_SYS_SYSTEM_POWER 0x7fff000bUL
+#define OS_LINUX_SYSTEM_POWER_OFF 0U
+#define OS_LINUX_SYSTEM_POWER_RESTART 1U
 #define OS_LINUX_DISPLAY_MAP_BASE 0x0000004000000000ULL
 
 #define OS_LINUX_SYSTEM_INFO_VERSION 1U

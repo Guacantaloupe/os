@@ -11,6 +11,9 @@
 #include "../arch/x86_64/gdt.h"
 #include "../arch/x86_64/x86_ldt.h"
 #include "../arch/x86_64/x86_compat.h"
+#include "../arch/x86_64/power.h"
+#else
+#include "../arch/aarch64/power.h"
 #endif
 #include "../../include/abi/syscall.h"
 #include "../../include/abi/win32_memory.h"
@@ -254,6 +257,9 @@ _Static_assert(sizeof(linux_signalfd_siginfo_t) == 128,
 #include "../smp.h"
 #include "../storage/vfs.h"
 #include "../storage/session_credential.h"
+#include "../storage/user_account.h"
+#include "../storage/system_boot.h"
+#include "../storage/system_paths.h"
 #include "linux_record_locks.h"
 #include "../storage/block.h"
 #include "../rng.h"
@@ -429,7 +435,7 @@ static int linux_vfs_path_scope_empty(
 
 static int linux_vfs_path_allowed(const thread_linux_process_t *process,
                                   const char *path) {
-    if (!process || !path || session_credential_path_reserved(path)) return 0;
+    if (!process || !path || os_system_path_reserved(path)) return 0;
     if (process->vfs_scoped_roots_enabled) {
         for (uint32_t i = 0; i < process->vfs_read_root_count; ++i)
             if (linux_vfs_path_matches_root(process->vfs_read_roots[i],
@@ -449,7 +455,7 @@ static int linux_vfs_path_allowed(const thread_linux_process_t *process,
 /* Extra roots are data-browse grants; they do not authorize code loading. */
 static int linux_vfs_exec_path_allowed(
     const thread_linux_process_t *process, const char *path) {
-    if (!process || !path || session_credential_path_reserved(path)) return 0;
+    if (!process || !path || os_system_path_reserved(path)) return 0;
     if (process->vfs_scoped_roots_enabled) {
         for (uint32_t i = 0; i < process->vfs_exec_root_count; ++i)
             if (linux_vfs_path_matches_root(process->vfs_exec_roots[i],
@@ -464,7 +470,7 @@ static int linux_vfs_exec_path_allowed(
 static int linux_vfs_write_path_allowed(
     const thread_linux_process_t *process, const char *path) {
     if (!process || !path ||
-        session_credential_path_reserved(path) || strcmp(path, "/data") == 0 ||
+        os_system_path_reserved(path) || strcmp(path, "/data") == 0 ||
         !(process->vfs_rights & THREAD_LINUX_VFS_WRITE))
         return 0;
     if (!process->vfs_scoped_roots_enabled)
@@ -2394,6 +2400,92 @@ static uint64_t linux_session_credential_syscall(thread_t *thread,
     volatile uint8_t *bytes = (volatile uint8_t *)&credential;
     for (size_t i = 0; i < sizeof(credential); ++i) bytes[i] = 0;
     return (uint64_t)(int64_t)result;
+}
+
+/* Single local user account.  Only the kernel-designated Desktop Session
+ * compositor holds session_credential_allowed, which gates this family too. */
+static uint64_t linux_user_account_syscall(thread_t *thread,
+    uint64_t operation, uint64_t address, uint64_t size) {
+    if (!thread || !thread->linux_process ||
+        !thread->linux_process->session_credential_allowed)
+        return (uint64_t)(int64_t)-LINUX_EPERM;
+    if (size != sizeof(os_user_account_v1_t) || !address ||
+        (operation != OS_USER_ACCOUNT_OP_LOAD &&
+         operation != OS_USER_ACCOUNT_OP_CREATE &&
+         operation != OS_USER_ACCOUNT_OP_REPLACE))
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    os_user_account_v1_t account = {0};
+    int result;
+    if (operation != OS_USER_ACCOUNT_OP_LOAD &&
+        copy_from_user(thread, address, &account, sizeof(account)) != 0) {
+        result = -LINUX_EFAULT;
+    } else {
+        uint64_t flags = linux_vfs_lock_acquire();
+        result = operation == OS_USER_ACCOUNT_OP_LOAD
+            ? user_account_load(&account)
+            : operation == OS_USER_ACCOUNT_OP_CREATE
+                ? user_account_create(&account)
+                : user_account_replace(&account);
+        linux_vfs_lock_release(flags);
+    }
+    if (result == OS_USER_ACCOUNT_OK &&
+        operation == OS_USER_ACCOUNT_OP_LOAD &&
+        copy_to_user(thread, address, &account, sizeof(account)) != 0)
+        result = -LINUX_EFAULT;
+    volatile uint8_t *bytes = (volatile uint8_t *)&account;
+    for (size_t i = 0; i < sizeof(account); ++i) bytes[i] = 0;
+    return (uint64_t)(int64_t)result;
+}
+
+static uint64_t linux_system_boot_syscall(thread_t *thread,
+    uint64_t operation, uint64_t address, uint64_t size) {
+    if (!thread || !thread->linux_process ||
+        !thread->linux_process->session_credential_allowed)
+        return (uint64_t)(int64_t)-LINUX_EPERM;
+    if (size != sizeof(os_system_boot_v1_t) || !address ||
+        (operation != OS_SYSTEM_BOOT_OP_LOAD &&
+         operation != OS_SYSTEM_BOOT_OP_STORE))
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    os_system_boot_v1_t record = {0};
+    int result;
+    if (operation == OS_SYSTEM_BOOT_OP_STORE) {
+        if (copy_from_user(thread, address, &record, sizeof(record)) != 0) {
+            result = -LINUX_EFAULT;
+        } else if (!os_system_boot_valid(&record)) {
+            result = OS_SYSTEM_BOOT_INVALID;
+        } else {
+            uint64_t flags = linux_vfs_lock_acquire();
+            result = system_boot_replace(&record) == 0 ? OS_SYSTEM_BOOT_OK
+                : system_boot_create(&record) == 0 ? OS_SYSTEM_BOOT_OK
+                : OS_SYSTEM_BOOT_ERROR;
+            linux_vfs_lock_release(flags);
+        }
+    } else {
+        uint64_t flags = linux_vfs_lock_acquire();
+        int loaded = system_boot_load(&record);
+        linux_vfs_lock_release(flags);
+        result = loaded == 0 ? OS_SYSTEM_BOOT_OK
+            : loaded == -2 ? OS_SYSTEM_BOOT_NOT_FOUND
+            : vfs_is_mount_point("/data") ? OS_SYSTEM_BOOT_ERROR
+            : OS_SYSTEM_BOOT_NO_VOLUME;
+        if (result == OS_SYSTEM_BOOT_OK &&
+            copy_to_user(thread, address, &record, sizeof(record)) != 0)
+            result = -LINUX_EFAULT;
+    }
+    volatile uint8_t *bytes = (volatile uint8_t *)&record;
+    for (size_t i = 0; i < sizeof(record); ++i) bytes[i] = 0;
+    return (uint64_t)(int64_t)result;
+}
+
+static uint64_t linux_system_power_syscall(thread_t *thread,
+    uint64_t action, uint64_t reserved1, uint64_t reserved2) {
+    if (!thread || !thread->linux_process ||
+        !thread->linux_process->session_credential_allowed)
+        return (uint64_t)(int64_t)-LINUX_EPERM;
+    if (reserved1 || reserved2) return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (action == OS_LINUX_SYSTEM_POWER_OFF) arch_system_power_off();
+    if (action == OS_LINUX_SYSTEM_POWER_RESTART) arch_system_restart();
+    return (uint64_t)(int64_t)-LINUX_EINVAL;
 }
 
 
@@ -5868,6 +5960,12 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
     switch (number) {
     case OS_LINUX_SYS_SESSION_CREDENTIAL:
         return linux_session_credential_syscall(t, a1, a2, a3);
+    case OS_LINUX_SYS_USER_ACCOUNT:
+        return linux_user_account_syscall(t, a1, a2, a3);
+    case OS_LINUX_SYS_SYSTEM_BOOT:
+        return linux_system_boot_syscall(t, a1, a2, a3);
+    case OS_LINUX_SYS_SYSTEM_POWER:
+        return linux_system_power_syscall(t, a1, a2, a3);
     case LINUX_AARCH64_SYS_PRCTL:
         return linux_prctl_common(t, a1, a2, a3, a4, a5,
                                   copy_from_user, copy_to_user);
@@ -15625,6 +15723,12 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
     switch (number) {
     case OS_LINUX_SYS_SESSION_CREDENTIAL:
         return linux_session_credential_syscall(t, a1, a2, a3);
+    case OS_LINUX_SYS_USER_ACCOUNT:
+        return linux_user_account_syscall(t, a1, a2, a3);
+    case OS_LINUX_SYS_SYSTEM_BOOT:
+        return linux_system_boot_syscall(t, a1, a2, a3);
+    case OS_LINUX_SYS_SYSTEM_POWER:
+        return linux_system_power_syscall(t, a1, a2, a3);
     case LINUX_X86_64_SYS_PRCTL:
         return linux_prctl_common(t, a1, a2, a3, a4, a5,
                                   copy_from_user, copy_to_user);
@@ -19950,7 +20054,7 @@ static int windows_copy_vfs_path(thread_t *t, uint64_t user_path,
 
 static int windows_vfs_path_in_root(const char *path, const char *root) {
     if (!path || !root || !root[0]) return 0;
-    if (session_credential_path_reserved(path)) return 0;
+    if (os_system_path_reserved(path)) return 0;
     size_t length = strlen(root);
     if (strlen(path) < length) return 0;
     if (length == 1 && root[0] == '/') return path[0] == '/';
@@ -22508,6 +22612,9 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
         thread->debug_in_syscall = 1;
         thread->debug_syscall_tick = apic_ticks();
         int dispatch_without_process_lock = num == OS_LINUX_SYS_SESSION_CREDENTIAL ||
+            num == OS_LINUX_SYS_USER_ACCOUNT ||
+            num == OS_LINUX_SYS_SYSTEM_BOOT ||
+            num == OS_LINUX_SYS_SYSTEM_POWER ||
             num == LINUX_X86_64_SYS_PRCTL ||
             /* modify_ldt serializes its per-mm LDT allocation/update with
              * linux_process->lock itself. */

@@ -52,6 +52,7 @@
 #include "storage/tmpfs_vfs.h"
 #include "storage/vfs.h"
 #include "storage/storage_smp_selftest.h"
+#include "storage/system_boot.h"
 #include "time/clock.h"
 #include "usb/cherryusb_osal_selftest.h"
 #include "string.h"
@@ -2820,6 +2821,9 @@ void kmain(void) {
         kpanic("failed to start IRQ supervisor");
     irq_iommu_fault_monitor_enable();
     start_ahci_readonly_mount();
+    /* Count this boot before the desktop can be started.  The compositor
+     * clears the counter only after sign-in (or an automatic login). */
+    system_boot_note_start();
 
     static int echo_handle;
     thread_t *svc = thread_create("echo-svc", echo_service, &echo_handle);

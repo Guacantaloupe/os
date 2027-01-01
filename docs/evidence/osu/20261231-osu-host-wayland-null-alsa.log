@@ -1,0 +1,7 @@
+MESA-EGL: warning: egl: failed to create dri2 screen
+
+(osu!:9867): Gtk-WARNING **: 19:34:37.209: gtk_disable_setlocale() must be called before gtk_init()
+MESA-EGL: warning: egl: failed to create dri2 screen
+
+(osu!:9867): Gtk-WARNING **: 19:34:37.219: gtk_disable_setlocale() must be called before gtk_init()
+sh: 1: udevadm: Permission denied

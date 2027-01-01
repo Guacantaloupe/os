@@ -28,8 +28,10 @@
 #include "os_desktop_icons.h"
 #include "../include/abi/desktop_session.h"
 #include "../include/abi/desktop_language.h"
+#include "../include/abi/desktop_ime_preferences.h"
 #include "../include/abi/desktop_shortcut.h"
 #include "../include/abi/os_app_catalog.h"
+#include "../include/abi/user_account.h"
 
 /* ---------------------------------------------------------------- commands */
 
@@ -89,9 +91,19 @@ typedef enum {
     OS_SETTINGS_CMD_SHORTCUT_CLEAR,
     OS_SETTINGS_CMD_SHORTCUT_RESET,
     OS_SETTINGS_CMD_SESSION_PASSWORD,
+    OS_SETTINGS_CMD_ACCOUNT_AUTOLOGIN_TOGGLE,
+    OS_SETTINGS_CMD_SIGN_OUT,
+    OS_SETTINGS_CMD_RESTART,
+    OS_SETTINGS_CMD_POWER_OFF,
     OS_SETTINGS_CMD_INPUT_LANGUAGE_SELECT, /* arg = catalog index */
     OS_SETTINGS_CMD_INPUT_LANGUAGE_APPLY,
     OS_SETTINGS_CMD_LANGUAGE_SEARCH_FOCUS,
+    OS_SETTINGS_CMD_IME_PAGE_SIZE_STEP, /* arg = -1 or +1 */
+    OS_SETTINGS_CMD_IME_FULLWIDTH_TOGGLE,
+    OS_SETTINGS_CMD_IME_PUNCTUATION_TOGGLE,
+    OS_SETTINGS_CMD_IME_SHOW_CANDIDATES_TOGGLE,
+    OS_SETTINGS_CMD_IME_USER_DICTIONARY_TOGGLE,
+    OS_SETTINGS_CMD_IME_USER_DICTIONARY_CLEAR,
     OS_SETTINGS_CMD__COUNT,
 } os_settings_command_t;
 
@@ -142,7 +154,7 @@ typedef struct {
 typedef struct {
     os_settings_row_t rows[OS_SETTINGS_MAX_ROWS];
     uint32_t count;
-    char pool[8192];
+    char pool[16384];
     uint32_t pool_used;
 } os_settings_page_t;
 
@@ -487,12 +499,61 @@ static inline void os_settings_build_language_page(
         input_method_page ? "Input methods" : "Languages",
         input_method_page
             ? "All 43 languages are listed. 38 use a direct keyboard layout; "
-              "five use a built-in basic IME engine."
+              "five use open-data IME engines."
             : "All 43 languages are listed. Choosing one also chooses its "
               "keyboard layout or input method.");
     os_settings_page_value(page, "Current selection",
         "The active desktop language, keyboard layout and input method.",
         current_detail);
+    if (input_method_page) {
+        uint32_t unavailable = v->ime_preferences_known
+            ? 0U : OS_SETTINGS_ROW_FLAG_DISABLED;
+        const char *page_value = os_settings_pool_format(page, "%u",
+                 v->ime_page_size ? v->ime_page_size
+                                  : OS_DESKTOP_IME_PAGE_SIZE_DEFAULT);
+        os_settings_page_section(page, "Input method options",
+            "Candidate window and punctuation behavior. Changes are applied "
+            "to the input-method service and persisted under /data/system.");
+        os_settings_page_stepper(page, "Candidates per page",
+            "Candidate window page size (5, 7 or 9). PageUp/PageDown move "
+            "between pages.", page_value,
+            OS_SETTINGS_CMD_IME_PAGE_SIZE_STEP, unavailable);
+        os_settings_page_toggle(page, "Full-width punctuation",
+            "Shift+Space toggles the live width mode. This persisted option "
+            "maps ASCII punctuation to full-width forms.",
+            (v->ime_preferences_flags & OS_DESKTOP_IME_PREF_FULLWIDTH) != 0,
+            OS_SETTINGS_CMD_IME_FULLWIDTH_TOGGLE, 0, unavailable);
+        os_settings_page_toggle(page, "Chinese punctuation",
+            "Map , . ? ! : ; ( ) [ ] to Chinese full-width punctuation.",
+            (v->ime_preferences_flags & OS_DESKTOP_IME_PREF_PUNCTUATION) != 0,
+            OS_SETTINGS_CMD_IME_PUNCTUATION_TOGGLE, 0, unavailable);
+        os_settings_page_toggle(page, "Show candidate window",
+            "Show candidate pages and the current preedit near the caret. "
+            "Turn off for direct text input only.",
+            (v->ime_preferences_flags &
+             OS_DESKTOP_IME_PREF_SHOW_CANDIDATES) != 0,
+            OS_SETTINGS_CMD_IME_SHOW_CANDIDATES_TOGGLE, 0, unavailable);
+        os_settings_page_toggle(page, "Learn user words",
+            "Automatically remember selected non-first candidates and merge "
+            "them into future candidate lists.",
+            (v->ime_preferences_flags &
+             OS_DESKTOP_IME_PREF_USER_DICTIONARY) != 0,
+            OS_SETTINGS_CMD_IME_USER_DICTIONARY_TOGGLE, 0, unavailable);
+        const char *count_value = os_settings_pool_format(page,
+                 "%u learned entries", v->ime_user_dictionary_count);
+        os_settings_page_value(page, "User dictionary",
+            "Saved under /data/system/ime and preserved across reboot.",
+            count_value);
+        os_settings_page_action(page, "Clear user dictionary",
+            "Delete all learned entries for every input method.",
+            "Clear", OS_SETTINGS_CMD_IME_USER_DICTIONARY_CLEAR, 0,
+            unavailable | (v->ime_user_dictionary_count
+                ? OS_SETTINGS_ROW_FLAG_DANGER : OS_SETTINGS_ROW_FLAG_DISABLED));
+        os_settings_page_info(page,
+            "Settings shortcuts on this page: Ctrl+1 full-width punctuation, "
+            "Ctrl+2 Chinese punctuation, Ctrl+3 candidate window, Ctrl+4 user "
+            "learning, Ctrl+5 page size, Ctrl+6 clear user dictionary.");
+    }
     os_settings_page_action(page, "Search languages",
         "Type a locale, language name, keyboard label or script to filter "
         "the 43 entries.",
@@ -534,13 +595,13 @@ static inline void os_settings_build_language_page(
             : OS_SETTINGS_ROW_FLAG_DISABLED);
     if (input_method_page)
         os_settings_page_info(page,
-            "The five IMEs are built-in basic engines (Pinyin, Zhuyin, "
-            "Japanese romaji, Korean 2-beolsik and Vietnamese Telex). They are "
-            "not Microsoft's proprietary IMEs or dictionaries, and their "
-            "tables are intentionally compact.");
+            "The five IMEs use open lexical data: CC-CEDICT and jieba for "
+            "Pinyin, CC-CEDICT readings for Zhuyin, EDICT2 for Japanese, and "
+            "open frequency word lists for Korean and Vietnamese. They are "
+            "not Microsoft's proprietary IMEs or dictionaries.");
     else
         os_settings_page_info(page,
-            "The locale selects the keyboard layout or built-in basic input "
+            "The locale selects the keyboard layout or open-data input "
             "method. Interface text remains English; full UI localization is "
             "a separate feature.");
 }
@@ -749,7 +810,7 @@ static inline void os_settings_build_page(os_settings_page_t *page,
             current_layout);
         os_settings_page_choice(page, "Layout",
             "Legacy quick choice; the Language and region page selects any "
-            "of the 39 direct layouts or a built-in basic IME.",
+            "of the 39 direct layouts or an open-data IME.",
             OS_SETTINGS_CMD_KEYBOARD_LAYOUT_SET, v->keyboard_layout,
             names, NULL, 2, 0);
         os_settings_page_stepper(page, "Key repeat",
@@ -984,12 +1045,17 @@ static inline void os_settings_build_page(os_settings_page_t *page,
                 "No valid developer capsule is available at the staging path.");
         }
         os_settings_page_action(page, "Install capsule",
-            "The first press reviews the capsule; the second press installs it.",
-            v->sideload_installed ? "Already installed"
-            : v->sideload_confirm_pending ? "Confirm install"
-            : "Review and install",
+            "The first press reviews the capsule; the second press installs "
+            "it. Reinstalling the same application ID replaces the installed "
+            "copy as one verified transaction and keeps the old version if "
+            "the swap fails.",
+            v->sideload_installed
+                ? (v->sideload_confirm_pending ? "Confirm upgrade"
+                                               : "Review upgrade")
+            : (v->sideload_confirm_pending ? "Confirm install"
+                                           : "Review and install"),
             OS_SETTINGS_CMD_SIDELOAD_INSTALL, 0,
-            (!v->sideload_ready || v->sideload_installed)
+            !v->sideload_ready
                 ? OS_SETTINGS_ROW_FLAG_DISABLED
                 : OS_SETTINGS_ROW_FLAG_ACCENT);
         os_settings_page_section(page, "Installed applications",
@@ -1125,6 +1191,37 @@ static inline void os_settings_build_page(os_settings_page_t *page,
             v->session_lock_known ? OS_SETTINGS_ROW_FLAG_ACCENT
                                   : (OS_SETTINGS_ROW_FLAG_DISABLED |
                                      OS_SETTINGS_ROW_FLAG_ACCENT));
+        if (v->account_info_known) {
+            os_settings_page_value(page, "Account",
+                "This is the only local account on this device.",
+                v->account_display_name && v->account_display_name[0]
+                    ? v->account_display_name : "Local user");
+            os_settings_page_value(page, "Username", "", v->account_username &&
+                v->account_username[0] ? v->account_username : "user");
+            int autologin = (v->account_flags &
+                OS_USER_ACCOUNT_FLAG_AUTOLOGIN) != 0;
+            os_settings_page_value(page, "Automatic sign-in",
+                "Skip the password prompt after restart. Lock, sign out and "
+                "password changes still return to the sign-in screen.",
+                autologin ? "On" : "Off");
+            os_settings_page_action(page, "Automatic sign-in",
+                autologin ? "Require the password after restart."
+                          : "Sign in to this account without a password.",
+                autologin ? "Turn off" : "Turn on",
+                OS_SETTINGS_CMD_ACCOUNT_AUTOLOGIN_TOGGLE, 0,
+                OS_SETTINGS_ROW_FLAG_ACCENT);
+        }
+        os_settings_page_action(page, "Sign out",
+            "Return to this account's sign-in screen and lock the session. "
+            "Applications keep running.",
+            "Sign out", OS_SETTINGS_CMD_SIGN_OUT, 0, 0);
+        os_settings_page_action(page, "Restart",
+            "Close the session, flush storage and restart the computer.",
+            "Restart", OS_SETTINGS_CMD_RESTART, 0, OS_SETTINGS_ROW_FLAG_WARNING);
+        os_settings_page_action(page, "Power off",
+            "Flush storage and turn the computer off.",
+            "Power off", OS_SETTINGS_CMD_POWER_OFF, 0,
+            OS_SETTINGS_ROW_FLAG_DANGER);
         os_settings_page_info(page,
             "Press Windows + L to open the lock screen. Password changes are "
             "never handled by this Settings page directly.");

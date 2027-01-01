@@ -1005,7 +1005,11 @@ static int app_manager_install_sideload(
         memcmp(digest, header.elf_sha256, sizeof(digest)) != 0)
         return OS_APP_MANAGER_STATUS_INVALID;
     uint64_t entry_id = app_manager_installed_entry_id(header.application_id);
-    if (app_manager_entry_id_conflicts(state, entry_id))
+    /* Reinstalling the same application ID is an upgrade.  Built-in/service
+     * collisions and unrelated installed IDs are still rejected. */
+    app_manager_installed_app_t *existing =
+        app_manager_find_installed_entry(state, entry_id);
+    if (!existing && app_manager_entry_id_conflicts(state, entry_id))
         return OS_APP_MANAGER_STATUS_INVALID;
     app_manager_install_record_t record;
     memset(&record, 0, sizeof(record));
@@ -1027,13 +1031,22 @@ static int app_manager_install_sideload(
     if (app_manager_validate_sideload_elf(
             image, header.elf_size, candidate.execfn) != 0)
         return OS_APP_MANAGER_STATUS_INVALID;
-    app_manager_installed_app_t *free_slot = NULL;
-    for (uint32_t i = 0; i < APP_MANAGER_INSTALLED_LIMIT; ++i)
-        if (!state->installed[i].active) {
-            free_slot = &state->installed[i];
-            break;
-        }
-    if (!free_slot) return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    app_manager_installed_app_t *free_slot = existing;
+    if (!free_slot) {
+        for (uint32_t i = 0; i < APP_MANAGER_INSTALLED_LIMIT; ++i)
+            if (!state->installed[i].active) {
+                free_slot = &state->installed[i];
+                break;
+            }
+        if (!free_slot) return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    }
+    /* Stop live instances of the old image before its directory is replaced.
+     * A failure here leaves the previous version installed and runnable. */
+    if (existing) {
+        int terminated = app_manager_terminate_app_instances(state, entry_id);
+        if (terminated == OS_APP_MANAGER_STATUS_UNAVAILABLE)
+            return terminated;
+    }
     if (syscall_vfs_lock_acquire_kernel() != 0)
         return OS_APP_MANAGER_STATUS_UNAVAILABLE;
     int storage_ready = app_manager_ensure_directory("/data/system") == 0 &&
@@ -1043,8 +1056,9 @@ static int app_manager_install_sideload(
         final_directory, sizeof(final_directory), APP_MANAGER_INSTALL_ROOT,
         header.application_id) == 0;
     vfs_node_info_t info;
+    int final_exists = path_valid && vfs_stat(final_directory, &info) == 0;
     if (!storage_ready || !path_valid ||
-        vfs_stat(final_directory, &info) == 0) {
+        (existing ? !final_exists : final_exists)) {
         syscall_vfs_lock_release_kernel();
         return storage_ready && path_valid
             ? OS_APP_MANAGER_STATUS_INVALID
@@ -1066,18 +1080,60 @@ static int app_manager_install_sideload(
                                 APP_MANAGER_INSTALL_ELF) == 0;
     int failed = !staged_paths_valid ||
         app_manager_write_file(receipt_path, &record, sizeof(record)) != 0 ||
-        app_manager_write_file(image_path, image, header.elf_size) != 0 ||
-        vfs_rename(APP_MANAGER_INSTALL_STAGING_ROOT, final_directory) != 0;
+        app_manager_write_file(image_path, image, header.elf_size) != 0;
+    char previous_directory[256];
+    int have_previous = 0;
+    if (!failed && existing) {
+        char previous_leaf[145];
+        size_t id_length = strlen(header.application_id);
+        if (id_length + strlen(".previous-") + 1U > sizeof(previous_leaf)) {
+            failed = 1;
+        } else {
+            memcpy(previous_leaf, ".previous-", strlen(".previous-"));
+            memcpy(previous_leaf + strlen(".previous-"), header.application_id,
+                   id_length + 1U);
+            if (app_manager_single_path(previous_directory,
+                    sizeof(previous_directory), APP_MANAGER_INSTALL_ROOT,
+                    previous_leaf) != 0)
+                failed = 1;
+        }
+    }
+    if (!failed) {
+        if (!existing) {
+            if (vfs_rename(APP_MANAGER_INSTALL_STAGING_ROOT,
+                           final_directory) != 0)
+                failed = 1;
+        } else {
+            /* Keep the previous version until the new tree is live. */
+            (void)app_manager_remove_known_tree(previous_directory);
+            if (vfs_rename(final_directory, previous_directory) != 0) {
+                failed = 1;
+            } else if (vfs_rename(APP_MANAGER_INSTALL_STAGING_ROOT,
+                                  final_directory) != 0) {
+                /* Roll the previous version back into place. */
+                (void)vfs_rename(previous_directory, final_directory);
+                failed = 1;
+            } else {
+                have_previous = 1;
+            }
+        }
+    }
     if (failed) {
         (void)app_manager_remove_known_tree(APP_MANAGER_INSTALL_STAGING_ROOT);
         syscall_vfs_lock_release_kernel();
         return OS_APP_MANAGER_STATUS_UNAVAILABLE;
     }
+    if (have_previous &&
+        app_manager_remove_known_tree(previous_directory) != 0)
+        kprintf("app-manager: previous version retained for cleanup\n");
     syscall_vfs_lock_release_kernel();
     *free_slot = candidate;
     app_manager_rebind_installed_entry(free_slot);
     free_slot->active = 1;
     *entry_id_out = entry_id;
+    if (existing)
+        kprintf("app-manager: upgraded %s in place with a verified image\n",
+                header.application_id);
     return OS_APP_MANAGER_STATUS_OK;
 }
 

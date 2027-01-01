@@ -1,9 +1,21 @@
-# Desktop language, keyboard layout and basic input-method support
+# Desktop language, keyboard layout and input-method support
 
 This document records the first complete pass for the 43 requested
 language/keyboard/IME selections. It is a source, host-test, build, StageOnly
 and QEMU/QMP acceptance record. The QMP acceptance was executed against a
 fresh `/data` image and passed; see the acceptance section below.
+
+**2026-12-31 upgrade:** the five IMEs now use real open-data dictionaries,
+candidate paging, user learning, persisted IME preferences, a CJK popup font
+and direct-layout dead keys/Compose. The old "(built-in basic)" catalog labels
+were replaced by open-data labels. See
+[ime-complete.md](ime-complete.md) and
+[ime-data-licenses.md](ime-data-licenses.md) for the current implementation,
+licenses, host tests and final QMP results. The final 43-language and
+complete/resume QMP runs passed; their screenshots exposed a Settings option
+value-lifetime bug that was fixed after the run and host-tested, with a visual
+QMP re-check pending. The 43-language selection, layout, shortcut and
+Start-menu indicator behavior documented here is retained.
 
 ## Audit findings
 

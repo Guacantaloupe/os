@@ -199,7 +199,7 @@ Launcher SHA-256 values (headless variants from `build/vlc-launcher/`; GUI from
 vlc-launcher.elf          9782869b007b350a6fa6ad1344cdcb42db8672b9bcd7863ec7ee52ab984f4fd3
 vlc-version-launcher.elf  5f97559a6f31b578c4ad78005fd1b2206bea7a4a0fa68938e92d0dc09ebc2ec1
 vlc-modules-launcher.elf  159718f8934fcb8fe371273f6d0eabef6baefda03ae9dd60d9c8226d3512d10f
-vlc-gui-launcher.elf      33e7b553cc0a7f735aaf2736976ed24b8217c55f3250831f4e7d83328cc9777a
+vlc-gui-launcher.elf      afc451d41b6b4dbb54424b190f4e7d8c37ef5afa00b642188094b46e17500ed7
 libvlc-nonroot.so         3a14695820c9131015b8dc5a221ece33874bb284fb72614939d0eab6fbd96c79
 ```
 

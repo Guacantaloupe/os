@@ -434,6 +434,39 @@ static void test_telex(void) {
     check_text(state.preedit, "", "telex escape clears");
 }
 
+static void test_dead_keys(void) {
+    check(os_desktop_dead_compose('e', OS_DESKTOP_DEAD_ACUTE) == 0x00E9U,
+          "dead acute composes e acute");
+    check(os_desktop_dead_compose('E', OS_DESKTOP_DEAD_ACUTE) == 0x00C9U,
+          "dead acute composes E acute");
+    check(os_desktop_dead_compose('n', OS_DESKTOP_DEAD_TILDE) == 0x00F1U,
+          "dead tilde composes n tilde");
+    check(os_desktop_dead_compose('c', OS_DESKTOP_DEAD_CEDILLA) == 0x00E7U,
+          "dead cedilla composes c cedilla");
+    check(os_desktop_dead_compose('o', OS_DESKTOP_DEAD_DIAERESIS) == 0x00F6U,
+          "dead diaeresis composes o diaeresis");
+    check(os_desktop_dead_compose('u', OS_DESKTOP_DEAD_CIRCUMFLEX) == 0x00FBU,
+          "dead circumflex composes u circumflex");
+    check(os_desktop_dead_compose('A', OS_DESKTOP_DEAD_ABOVE_RING) == 0x00C5U,
+          "dead ring composes A ring");
+    check(os_desktop_dead_compose('x', OS_DESKTOP_DEAD_ACUTE) == 0U,
+          "dead acute has no x composition");
+    check_text(os_desktop_dead_spacing(OS_DESKTOP_DEAD_ACUTE), "´",
+               "dead acute spacing glyph");
+    check(os_desktop_dead_spacing(OS_DESKTOP_DEAD_GRAVE)[0] == '`',
+          "dead grave spacing glyph");
+    check(os_desktop_keyboard_dead(OS_DESKTOP_KEYBOARD_LAYOUT_FRENCH_CA,
+                                   26U, 0, 0, 0) ==
+              OS_DESKTOP_DEAD_CIRCUMFLEX,
+          "French Canadian key 26 is dead circumflex");
+    check(os_desktop_keyboard_dead(OS_DESKTOP_KEYBOARD_LAYOUT_US,
+                                   26U, 0, 0, 0) == OS_DESKTOP_DEAD_NONE,
+          "US layout keeps no dead-key transformation");
+    check(os_desktop_keyboard_dead(OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK,
+                                   26U, 0, 0, 0) == OS_DESKTOP_DEAD_NONE,
+          "Dvorak layout keeps no dead-key transformation");
+}
+
 static void test_config_serialization(void) {
     os_desktop_input_language_config_t config;
     check(sizeof(config) == 32, "config record serialized size");
@@ -484,6 +517,7 @@ static void test_config_serialization(void) {
 int main(void) {
     test_catalog();
     test_keyboard_tables();
+    test_dead_keys();
     test_pinyin();
     test_zhuyin();
     test_japanese();
@@ -496,6 +530,6 @@ int main(void) {
         return 1;
     }
     printf("desktop language host tests PASS: 43 locales, 39 layouts, "
-           "5 basic IME engines, config serialization\n");
+           "5 open-data IME engines, config serialization\n");
     return 0;
 }

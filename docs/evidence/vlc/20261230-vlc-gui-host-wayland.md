@@ -60,9 +60,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-linux-vlc-laun
 ```
 
 The launcher SHA-256 is
-`33E7B553CC0A7F735AAF2736976ED24B8217C55F3250831F4E7D83328CC9777A`; the
-headless launcher was rebuilt separately from the same source and retained its
-existing hash `9782869B007B350A6FA6AD1344CDCB42DB8672B9BCD7863EC7EE52AB984F4FD3`.
+`AFC451D41B6B4DBB54424B190F4E7D8C37EF5AFA00B642188094B46E17500ED7` after the
+version-before-Qt environment ordering plus explicit `--intf dummy --no-dbus`
+version-check fix; the headless launcher was rebuilt
+separately from the same source and retained its existing hash
+`9782869B007B350A6FA6AD1344CDCB42DB8672B9BCD7863EC7EE52AB984F4FD3`.
 
 Host validation command (host WSLg, no QEMU):
 

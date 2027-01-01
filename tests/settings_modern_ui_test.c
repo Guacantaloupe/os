@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -124,6 +125,29 @@ static int page_command_argument(const os_settings_page_t *page,
     return -9999;
 }
 
+static const char *page_command_value(const os_settings_page_t *page,
+                                      uint32_t command) {
+    for (uint32_t i = 0; i < page->count; ++i)
+        if (page->rows[i].command == command) return page->rows[i].value;
+    return NULL;
+}
+
+static const os_settings_row_t *page_row_with_title(
+        const os_settings_page_t *page, const char *title) {
+    for (uint32_t i = 0; i < page->count; ++i)
+        if (page->rows[i].title && strcmp(page->rows[i].title, title) == 0)
+            return &page->rows[i];
+    return NULL;
+}
+
+static int page_value_in_pool(const os_settings_page_t *page,
+                              const char *value) {
+    uintptr_t begin = (uintptr_t)page->pool;
+    uintptr_t end = begin + sizeof(page->pool);
+    uintptr_t pointer = (uintptr_t)value;
+    return pointer >= begin && pointer < end;
+}
+
 static void test_categories_and_search(void) {
     assert(SETTINGS_CATEGORY_COUNT == 50);
     assert(OS_SETTINGS_NAV_ORDER_COUNT == SETTINGS_CATEGORY_COUNT);
@@ -183,6 +207,10 @@ static void test_categories_and_search(void) {
     assert(os_settings_search("onscreen", results, SETTINGS_CATEGORY_COUNT) >= 1);
     assert(os_settings_search("region", results, SETTINGS_CATEGORY_COUNT) == 1);
     assert(results[0] == 27);
+    /* The complete IME QMP opens this page through the search box. */
+    assert(os_settings_search("open data", results, SETTINGS_CATEGORY_COUNT)
+           == 1);
+    assert(results[0] == 26);
     assert(os_settings_search("zzzz", results, SETTINGS_CATEGORY_COUNT) == 0);
     assert(os_settings_search("display mode", results,
                               SETTINGS_CATEGORY_COUNT) > 0);
@@ -490,6 +518,12 @@ static void test_pages(void) {
         g_view.input_language_pending = 10;
         g_view.language_query = "";
         g_view.language_search_active = 0;
+        if (category == 26) {
+            g_view.ime_preferences_known = 1;
+            g_view.ime_page_size = 9;
+            g_view.ime_preferences_flags = 15;
+            g_view.ime_user_dictionary_count = 2;
+        }
         os_settings_build_page(&g_page, &g_view, category);
         assert(g_settings_categories[category].panel ==
                (category == 26 ? OS_SETTINGS_PANEL_INPUT_METHOD
@@ -499,6 +533,29 @@ static void test_pages(void) {
         assert(page_has_command(&g_page, OS_SETTINGS_CMD_INPUT_LANGUAGE_APPLY));
         assert(page_has_command(&g_page,
                                 OS_SETTINGS_CMD_LANGUAGE_SEARCH_FOCUS));
+        if (category == 26) {
+            assert(page_has_command(&g_page,
+                OS_SETTINGS_CMD_IME_PAGE_SIZE_STEP));
+            assert(page_has_command(&g_page,
+                OS_SETTINGS_CMD_IME_FULLWIDTH_TOGGLE));
+            assert(page_has_command(&g_page,
+                OS_SETTINGS_CMD_IME_PUNCTUATION_TOGGLE));
+            assert(page_has_command(&g_page,
+                OS_SETTINGS_CMD_IME_SHOW_CANDIDATES_TOGGLE));
+            assert(page_has_command(&g_page,
+                OS_SETTINGS_CMD_IME_USER_DICTIONARY_TOGGLE));
+            assert(page_has_command(&g_page,
+                OS_SETTINGS_CMD_IME_USER_DICTIONARY_CLEAR));
+            const char *page_value = page_command_value(&g_page,
+                OS_SETTINGS_CMD_IME_PAGE_SIZE_STEP);
+            assert(page_value && strcmp(page_value, "9") == 0);
+            assert(page_value_in_pool(&g_page, page_value));
+            const os_settings_row_t *dictionary_row =
+                page_row_with_title(&g_page, "User dictionary");
+            assert(dictionary_row && dictionary_row->value);
+            assert(strcmp(dictionary_row->value, "2 learned entries") == 0);
+            assert(page_value_in_pool(&g_page, dictionary_row->value));
+        }
         assert(g_page.count <= OS_SETTINGS_MAX_ROWS);
         uint32_t selectable = 0;
         for (uint32_t r = 0; r < g_page.count; ++r)

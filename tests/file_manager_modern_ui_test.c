@@ -219,7 +219,17 @@ static void test_pointer(void) {
         layout.place_y[OS_FM_PLACE_IMAGES] + layout.place_h / 2, 1, &arg);
     assert(command == OS_FM_CMD_PLACE);
     assert(arg == OS_FM_PLACE_IMAGES);
+    arg = 0;
+    command = os_fm_pointer(&g_view, layout.sidebar_x + 60,
+        layout.place_y[OS_FM_PLACE_IMAGES] + layout.place_h / 2, 2, &arg);
+    assert(command == OS_FM_CMD_SIDEBAR_MENU);
+    assert(arg == OS_FM_PLACE_IMAGES);
     g_view.data_available = 0;
+    arg = 0;
+    command = os_fm_pointer(&g_view, layout.sidebar_x + 60,
+        layout.place_y[OS_FM_PLACE_STORAGE] + layout.place_h / 2, 2, &arg);
+    assert(command == OS_FM_CMD_NONE);
+    assert(arg == 0);
     command = os_fm_pointer(&g_view, layout.sidebar_x + 60,
         layout.place_y[OS_FM_PLACE_STORAGE] + layout.place_h / 2, 1, &arg);
     assert(command == OS_FM_CMD_NONE);
@@ -257,14 +267,16 @@ static void test_pointer(void) {
                             layout.toolbar_y + 10, 1, &arg);
     assert(command == OS_FM_CMD_MENU);
     assert(arg == -2);
-    /* Right clicks on the app bar, rail and toolbar are not action clicks. */
+    /* Right clicks on the app bar and toolbar are not action clicks. */
     assert(os_fm_pointer(&g_view, layout.sort_x + 10,
                          layout.toolbar_y + 10, 2, &arg) == OS_FM_CMD_NONE);
     assert(os_fm_pointer(&g_view, layout.search_x + 10,
                          layout.search_y + 10, 2, &arg) == OS_FM_CMD_NONE);
+    arg = 0;
     assert(os_fm_pointer(&g_view, layout.sidebar_x + 60,
                          layout.place_y[OS_FM_PLACE_IMAGES] + 10, 2, &arg) ==
-           OS_FM_CMD_NONE);
+           OS_FM_CMD_SIDEBAR_MENU);
+    assert(arg == OS_FM_PLACE_IMAGES);
 
     /* First grid item. */
     int32_t item_x = layout.list_x + 10;
@@ -377,6 +389,50 @@ static void test_render(void) {
     os_fm_modern_render(&g_view, g_pixels);
 }
 
+static void test_drop_targets(void) {
+    sample_view();
+    os_fm_layout_t layout;
+    os_fm_layout(&g_view, &layout);
+    os_fm_drop_target_t target;
+    /* First card is a folder. */
+    os_fm_drop_target_at(&g_view, layout.list_x + 12,
+                         layout.list_y + 16, &target);
+    assert(target.kind == OS_FM_DROP_FOLDER && target.source_index == 0);
+    /* Third card is a file: the drop belongs to the current folder. */
+    int32_t cell_w = (layout.list_w - (layout.grid_cols - 1) * layout.grid_gap) /
+                     layout.grid_cols;
+    os_fm_drop_target_at(&g_view,
+        layout.list_x + 2 * (cell_w + layout.grid_gap) + 12,
+        layout.list_y + 16, &target);
+    assert(target.kind == OS_FM_DROP_CURRENT);
+    /* Empty list background targets the current folder. */
+    os_fm_drop_target_at(&g_view, layout.list_x + 8,
+                         layout.list_y + layout.list_h - 8, &target);
+    assert(target.kind == OS_FM_DROP_CURRENT);
+    /* Sidebar rows target their place; Trash and the toolbar do not. */
+    os_fm_drop_target_at(&g_view, layout.sidebar_x + 60,
+                         layout.place_y[OS_FM_PLACE_DOCUMENTS] + 8, &target);
+    assert(target.kind == OS_FM_DROP_PLACE &&
+           target.place == OS_FM_PLACE_DOCUMENTS);
+    os_fm_drop_target_at(&g_view, layout.sidebar_x + 60,
+                         layout.place_y[OS_FM_PLACE_TRASH] + 8, &target);
+    assert(target.kind == OS_FM_DROP_NONE);
+    os_fm_drop_target_at(&g_view, layout.sort_x + 8,
+                         layout.toolbar_y + 8, &target);
+    assert(target.kind == OS_FM_DROP_NONE);
+    os_fm_drop_target_at(&g_view, layout.location_x + 10,
+                         layout.location_y + 10, &target);
+    assert(target.kind == OS_FM_DROP_CURRENT);
+    /* Drag feedback paints without corrupting the frame. */
+    g_view.drag_active = 1;
+    g_view.drop_source = 0;
+    g_view.drop_place = OS_FM_PLACE_DOCUMENTS;
+    g_view.drop_current = 1;
+    memset(g_pixels, 0, sizeof(g_pixels));
+    os_fm_modern_render(&g_view, g_pixels);
+    assert(g_pixels[0] != 0);
+}
+
 int main(void) {
     test_filtering_and_kinds();
     test_labels_and_storage();
@@ -384,6 +440,7 @@ int main(void) {
     test_pointer();
     test_keyboard();
     test_render();
+    test_drop_targets();
     puts("File Manager modern UI host test PASS");
     return 0;
 }

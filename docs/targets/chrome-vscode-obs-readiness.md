@@ -1,16 +1,20 @@
 # Chrome, VS Code and OBS Studio integration readiness
 
-> Status: **audit only (2026-12-29).** No Chrome, VS Code or OBS package, DSO
-> closure or data tree from this audit is staged on the OS, and no result in a
-> Chrome, VS Code or OBS process is claimed. The only new executable artifact
-> is a host-side pin verifier; its 25 metadata checks pass without downloading
-> a full package or starting QEMU.
+> Status: **this file is the 2026-12-29 package/capability audit; the 2026-12-31
+> follow-up staged VS Code and osu!lazer in an independent data image and is
+> tracked in [vscode.md](vscode.md) and [osu-lazer.md](osu-lazer.md).** The
+> "nothing is staged" statements below describe the audit date only. No Chrome
+> or OBS package has been staged or run, and no Chrome/OBS result is claimed.
 >
-> Recommended order: **VS Code first, Chrome second, OBS Studio last.** The
-> package pins and their upstream evidence are in
+> The package pins and their upstream evidence are in
 > [`config/linux-app-pins.json`](../../config/linux-app-pins.json); the
 > verifier is
-> [`scripts/check-linux-app-pins.py`](../../scripts/check-linux-app-pins.py).
+> [`scripts/check-linux-app-pins.py`](../../scripts/check-linux-app-pins.py)
+> (25 metadata checks pass). The 2026-12-31 update changes the order to:
+> **VS Code first, osu!lazer second (self-contained SDL/.NET/OpenGL probe),
+> Chrome third, OBS Studio last.** Chrome still shares the VS Code
+> Electron closure but needs the network/TLS/audio/sandbox work; OBS needs the
+> audio, PipeWire/portal and screen-capture services.
 
 ## Why this order
 

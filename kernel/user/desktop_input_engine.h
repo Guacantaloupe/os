@@ -2,34 +2,54 @@
 #define OS_DESKTOP_INPUT_ENGINE_H
 
 /*
- * Host-testable basic input-method engines used by wayland_input_method.c.
+ * Host-testable input-method engines used by wayland_input_method.c.
  *
- * These engines are intentionally small, self-contained, and honest about
- * coverage: they are not Microsoft's proprietary IMEs or dictionaries.  They
- * provide real composition, candidate selection, and commit for:
- *   - Simplified Chinese Pinyin (compact syllable/word tables)
- *   - Traditional Chinese Zhuyin (Bopomofo key map + compact table)
- *   - Japanese romaji -> hiragana/katakana
- *   - Korean 2-beolsik Hangul composition
- *   - Vietnamese Telex tone and letter combinations
+ * The engines are local, open-data implementations; they are not Microsoft's
+ * proprietary IMEs or dictionaries.  They provide composition, paging,
+ * candidate selection, punctuation/width modes, user learning, and commit
+ * for:
+ *   - Simplified Chinese Pinyin (CC-CEDICT + jieba frequency ranked words)
+ *   - Traditional Chinese Zhuyin (CC-CEDICT readings converted to Bopomofo)
+ *   - Japanese romaji -> hiragana/katakana -> kanji (EDICT2 readings)
+ *   - Korean 2-beolsik Hangul composition plus word candidates (open word list)
+ *   - Vietnamese Telex composition plus word candidates (open word list)
  *
- * The wayland service translates key events to ASCII, calls this engine, and
- * forwards preedit/commit/candidates through the existing input-method v2
- * protocol and popup surface.  Direct layouts (the other 38 catalog entries
- * plus legacy Dvorak) do not use this engine.
+ * A compact dictionary file is loaded from /data/system/ime by the service.
+ * The inline tables remain as a small fallback for host builds and for the
+ * first boot before data files are present.  The wayland service translates
+ * key events, calls this engine, and forwards preedit/commit/candidates
+ * through the existing input-method v2 protocol and popup surface.  Direct
+ * layouts (the other catalog entries plus legacy Dvorak) do not use this
+ * engine.
  */
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../include/abi/desktop_language.h"
+#include "desktop_ime_dictionary.h"
+#include "desktop_ime_userdict.h"
 
-#define OS_DESKTOP_IME_BODY_MAX 128U
-#define OS_DESKTOP_IME_TEXT_MAX 256U
-#define OS_DESKTOP_IME_CANDIDATE_MAX 8U
-#define OS_DESKTOP_IME_CANDIDATE_BYTES 48U
+#define OS_DESKTOP_IME_BODY_MAX 256U
+#define OS_DESKTOP_IME_TEXT_MAX 512U
+#define OS_DESKTOP_IME_CANDIDATE_MAX 64U
+#define OS_DESKTOP_IME_CANDIDATE_BYTES 256U
+#define OS_DESKTOP_IME_DEFAULT_PAGE_SIZE 7U
+
+/* Candidate provenance.  Learning is deliberately conservative: a user
+ * preference is learned when the user explicitly chooses a non-first
+ * candidate, or when a candidate is already in the user dictionary (which is
+ * boosted).  Literal readings are not copied back into the user dictionary. */
+#define OS_DESKTOP_IME_CANDIDATE_BASE 0x01U
+#define OS_DESKTOP_IME_CANDIDATE_USER 0x02U
+#define OS_DESKTOP_IME_CANDIDATE_GENERATED 0x04U
+#define OS_DESKTOP_IME_CANDIDATE_LITERAL 0x08U
+#define OS_DESKTOP_IME_CANDIDATE_PREFIX 0x10U
+#define OS_DESKTOP_IME_CANDIDATE_DP 0x20U
 
 typedef struct {
     uint8_t engine;
@@ -38,9 +58,21 @@ typedef struct {
     char commit[OS_DESKTOP_IME_TEXT_MAX];
     int commit_pending;
     char candidates[OS_DESKTOP_IME_CANDIDATE_MAX][OS_DESKTOP_IME_CANDIDATE_BYTES];
+    uint16_t candidate_consumed[OS_DESKTOP_IME_CANDIDATE_MAX];
+    uint8_t candidate_flags[OS_DESKTOP_IME_CANDIDATE_MAX];
     uint32_t candidate_count;
     uint32_t selected;
+    uint32_t page_size;
+    uint32_t english_mode;
+    uint32_t fullwidth_mode;
+    uint32_t punctuation_mode;
+    uint32_t show_candidates;
+    uint32_t userdict_enabled;
+    os_ime_dictionary_t *dictionary;
+    os_ime_userdict_t *userdict;
 } os_desktop_ime_state_t;
+
+static inline void os_desktop_ime_refresh(os_desktop_ime_state_t *state);
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -110,6 +142,8 @@ static inline uint32_t os_desktop_ime_ascii_upper(uint32_t cp) {
 static inline void os_desktop_ime_clear_candidates(os_desktop_ime_state_t *state) {
     if (!state) return;
     memset(state->candidates, 0, sizeof(state->candidates));
+    memset(state->candidate_consumed, 0, sizeof(state->candidate_consumed));
+    memset(state->candidate_flags, 0, sizeof(state->candidate_flags));
     state->candidate_count = 0;
     state->selected = 0;
 }
@@ -129,11 +163,29 @@ static inline void os_desktop_ime_set_commit(os_desktop_ime_state_t *state,
     os_desktop_ime_clear_composition(state);
 }
 
+static inline void os_desktop_ime_set_commit_keep(
+        os_desktop_ime_state_t *state, const char *text) {
+    if (!state) return;
+    os_desktop_ime_copy(state->commit, sizeof(state->commit), text);
+    state->commit_pending = 1;
+}
+
+static inline void os_desktop_ime_set_defaults(os_desktop_ime_state_t *state) {
+    if (!state) return;
+    state->page_size = OS_DESKTOP_IME_DEFAULT_PAGE_SIZE;
+    state->english_mode = 0;
+    state->fullwidth_mode = 0;
+    state->punctuation_mode = 0;
+    state->show_candidates = 1;
+    state->userdict_enabled = 1;
+}
+
 static inline void os_desktop_ime_reset(os_desktop_ime_state_t *state) {
     if (!state) return;
     uint8_t engine = state->engine;
     memset(state, 0, sizeof(*state));
     state->engine = engine;
+    os_desktop_ime_set_defaults(state);
 }
 
 static inline void os_desktop_ime_init(os_desktop_ime_state_t *state,
@@ -141,6 +193,7 @@ static inline void os_desktop_ime_init(os_desktop_ime_state_t *state,
     if (!state) return;
     memset(state, 0, sizeof(*state));
     state->engine = engine;
+    os_desktop_ime_set_defaults(state);
 }
 
 static inline void os_desktop_ime_set_engine(os_desktop_ime_state_t *state,
@@ -149,8 +202,22 @@ static inline void os_desktop_ime_set_engine(os_desktop_ime_state_t *state,
     int pending = state->commit_pending;
     char commit[OS_DESKTOP_IME_TEXT_MAX];
     os_desktop_ime_copy(commit, sizeof(commit), state->commit);
+    uint32_t page_size = state->page_size;
+    uint32_t fullwidth = state->fullwidth_mode;
+    uint32_t punctuation = state->punctuation_mode;
+    uint32_t show = state->show_candidates;
+    uint32_t userdict_enabled = state->userdict_enabled;
+    os_ime_userdict_t *userdict = state->userdict;
     memset(state, 0, sizeof(*state));
     state->engine = engine;
+    state->page_size = page_size ? page_size : OS_DESKTOP_IME_DEFAULT_PAGE_SIZE;
+    state->fullwidth_mode = fullwidth;
+    state->punctuation_mode = punctuation;
+    state->show_candidates = show;
+    state->userdict_enabled = userdict_enabled;
+    state->userdict = userdict;
+    /* The service reloads the engine's dictionary after this call. */
+    state->dictionary = NULL;
     if (pending) {
         os_desktop_ime_copy(state->commit, sizeof(state->commit), commit);
         state->commit_pending = 1;
@@ -166,24 +233,170 @@ static inline int os_desktop_ime_take_commit(os_desktop_ime_state_t *state,
     return 1;
 }
 
-static inline void os_desktop_ime_add_candidate(os_desktop_ime_state_t *state,
-                                                const char *text) {
+static inline void os_desktop_ime_set_preferences(
+        os_desktop_ime_state_t *state, uint32_t page_size, int fullwidth,
+        int punctuation, int show_candidates, int userdict_enabled) {
+    if (!state) return;
+    if (page_size < 3U) page_size = 3U;
+    if (page_size > 9U) page_size = 9U;
+    state->page_size = page_size;
+    state->fullwidth_mode = fullwidth ? 1U : 0U;
+    state->punctuation_mode = punctuation ? 1U : 0U;
+    state->show_candidates = show_candidates ? 1U : 0U;
+    state->userdict_enabled = userdict_enabled ? 1U : 0U;
+}
+
+static inline void os_desktop_ime_set_page_size(os_desktop_ime_state_t *state,
+                                                uint32_t page_size) {
+    if (!state) return;
+    if (page_size < 3U) page_size = 3U;
+    if (page_size > 9U) page_size = 9U;
+    state->page_size = page_size;
+}
+
+static inline void os_desktop_ime_copy_utf8(char *destination, size_t capacity,
+                                             const char *source) {
+    if (!destination || !capacity) return;
+    if (!source) source = "";
+    size_t length = strlen(source);
+    if (length >= capacity) {
+        length = capacity - 1U;
+        while (length > 0 &&
+               ((unsigned char)source[length] & 0xC0U) == 0x80U)
+            --length;
+    }
+    memcpy(destination, source, length);
+    destination[length] = '\0';
+}
+
+static inline void os_desktop_ime_add_candidate_ex(
+        os_desktop_ime_state_t *state, const char *text, uint32_t consumed,
+        uint8_t flags) {
     if (!state || !text || !text[0]) return;
     for (uint32_t i = 0; i < state->candidate_count; ++i)
         if (strcmp(state->candidates[i], text) == 0) return;
     if (state->candidate_count >= OS_DESKTOP_IME_CANDIDATE_MAX) return;
-    os_desktop_ime_copy(
-        state->candidates[state->candidate_count],
-        sizeof(state->candidates[state->candidate_count]), text);
+    uint32_t index = state->candidate_count;
+    os_desktop_ime_copy_utf8(state->candidates[index],
+                             sizeof(state->candidates[index]), text);
+    if (state->candidates[index][0] == '\0') return;
+    uint32_t body_length = (uint32_t)strlen(state->body);
+    if (consumed == 0 || consumed > body_length) consumed = body_length;
+    state->candidate_consumed[index] = (uint16_t)consumed;
+    state->candidate_flags[index] = flags;
     state->candidate_count++;
+}
+
+static inline void os_desktop_ime_add_candidate(os_desktop_ime_state_t *state,
+                                                const char *text) {
+    os_desktop_ime_add_candidate_ex(state, text, 0, 0);
+}
+
+static inline void os_desktop_ime_learning_key(
+        const os_desktop_ime_state_t *state, char *out, size_t capacity) {
+    if (!out || !capacity) return;
+    out[0] = '\0';
+    if (!state) return;
+    if (state->engine == OS_DESKTOP_IME_ENGINE_JAPANESE ||
+        state->engine == OS_DESKTOP_IME_ENGINE_HANGUL ||
+        state->engine == OS_DESKTOP_IME_ENGINE_TELEX) {
+        os_desktop_ime_copy(out, capacity, state->preedit);
+    } else {
+        os_desktop_ime_copy(out, capacity, state->body);
+    }
+}
+
+static inline void os_desktop_ime_learn_candidate(
+        os_desktop_ime_state_t *state, const char *key, const char *text,
+        uint32_t index, uint8_t flags) {
+    if (!state || !state->userdict || !state->userdict_enabled ||
+        !key || !key[0] || !text || !text[0])
+        return;
+    if (flags & OS_DESKTOP_IME_CANDIDATE_LITERAL) return;
+    if (flags & OS_DESKTOP_IME_CANDIDATE_PREFIX) return;
+    if (flags & OS_DESKTOP_IME_CANDIDATE_USER) {
+        os_ime_userdict_touch(state->userdict, state->engine, key, strlen(key),
+                              text, strlen(text), 2U);
+        return;
+    }
+    if (index == 0) return;
+    os_ime_userdict_touch(state->userdict, state->engine, key, strlen(key),
+                          text, strlen(text), 4U);
+}
+
+static inline void os_desktop_ime_commit_index(
+        os_desktop_ime_state_t *state, uint32_t index, const char *suffix) {
+    if (!state || !state->candidate_count) return;
+    if (index >= state->candidate_count) index = 0;
+    const char *base_text = state->candidates[index];
+    uint32_t body_length = (uint32_t)strlen(state->body);
+    uint32_t consumed = state->candidate_consumed[index];
+    if (consumed == 0 || consumed > body_length) consumed = body_length;
+    int has_suffix = suffix && suffix[0];
+    if (has_suffix) consumed = body_length;
+    char commit_text[OS_DESKTOP_IME_TEXT_MAX];
+    os_desktop_ime_copy(commit_text, sizeof(commit_text), base_text);
+    if (has_suffix) os_desktop_ime_append(commit_text, sizeof(commit_text), suffix);
+    if (consumed == body_length) {
+        char key[OS_DESKTOP_IME_BODY_MAX];
+        os_desktop_ime_learning_key(state, key, sizeof(key));
+        os_desktop_ime_learn_candidate(state, key, base_text, index,
+                                        state->candidate_flags[index]);
+    }
+    if (consumed < body_length) {
+        os_desktop_ime_set_commit_keep(state, commit_text);
+        memmove(state->body, state->body + consumed,
+                body_length - consumed + 1U);
+        while (state->body[0] == '\'')
+            memmove(state->body, state->body + 1U, strlen(state->body));
+        os_desktop_ime_refresh(state);
+    } else {
+        os_desktop_ime_set_commit(state, commit_text);
+    }
 }
 
 static inline void os_desktop_ime_commit_selected(os_desktop_ime_state_t *state) {
     if (!state || !state->candidate_count) return;
     uint32_t index = state->selected;
     if (index >= state->candidate_count) index = 0;
-    os_desktop_ime_set_commit(state, state->candidates[index]);
+    os_desktop_ime_commit_index(state, index, "");
 }
+
+static inline void os_desktop_ime_commit_selected_suffix(
+        os_desktop_ime_state_t *state, const char *suffix) {
+    if (!state || !state->candidate_count) return;
+    uint32_t index = state->selected;
+    if (index >= state->candidate_count) index = 0;
+    os_desktop_ime_commit_index(state, index, suffix);
+}
+
+static inline uint32_t os_desktop_ime_utf8_decode(const char *text,
+                                                   size_t bytes) {
+    if (!text || !bytes) return 0;
+    const unsigned char *p = (const unsigned char *)text;
+    if (p[0] < 0x80U) return p[0];
+    if ((p[0] & 0xE0U) == 0xC0U && bytes >= 2U)
+        return ((uint32_t)(p[0] & 0x1FU) << 6) | (p[1] & 0x3FU);
+    if ((p[0] & 0xF0U) == 0xE0U && bytes >= 3U)
+        return ((uint32_t)(p[0] & 0x0FU) << 12) |
+               ((uint32_t)(p[1] & 0x3FU) << 6) | (p[2] & 0x3FU);
+    if ((p[0] & 0xF8U) == 0xF0U && bytes >= 4U)
+        return ((uint32_t)(p[0] & 0x07U) << 18) |
+               ((uint32_t)(p[1] & 0x3FU) << 12) |
+               ((uint32_t)(p[2] & 0x3FU) << 6) | (p[3] & 0x3FU);
+    return 0;
+}
+
+static inline size_t os_desktop_ime_utf8_size(const char *text) {
+    if (!text || !text[0]) return 0;
+    const unsigned char *p = (const unsigned char *)text;
+    if (p[0] < 0x80U) return 1;
+    if ((p[0] & 0xE0U) == 0xC0U) return 2;
+    if ((p[0] & 0xF0U) == 0xE0U) return 3;
+    if ((p[0] & 0xF8U) == 0xF0U) return 4;
+    return 1;
+}
+
 
 /* ------------------------------------------------------------ pinyin data */
 
@@ -404,7 +617,7 @@ os_desktop_ime_pinyin_syllable(const char *text, size_t length) {
     return NULL;
 }
 
-static inline void os_desktop_ime_pinyin_refresh(os_desktop_ime_state_t *state) {
+static inline void os_desktop_ime_pinyin_inline_refresh(os_desktop_ime_state_t *state) {
     os_desktop_ime_copy(state->preedit, sizeof(state->preedit), state->body);
     os_desktop_ime_clear_candidates(state);
     if (!state->body[0]) return;
@@ -537,7 +750,7 @@ static const char *const g_os_desktop_zhuyin_keys[128] = {
     ['.'] = "ㄡ", ['/'] = "ㄥ",
 };
 
-static inline void os_desktop_ime_zhuyin_refresh(os_desktop_ime_state_t *state) {
+static inline void os_desktop_ime_zhuyin_inline_refresh(os_desktop_ime_state_t *state) {
     os_desktop_ime_copy(state->preedit, sizeof(state->preedit), state->body);
     os_desktop_ime_clear_candidates(state);
     if (!state->body[0]) return;
@@ -686,7 +899,7 @@ static inline void os_desktop_ime_hiragana_to_katakana(const char *input,
     }
 }
 
-static inline void os_desktop_ime_japanese_refresh(os_desktop_ime_state_t *state) {
+static inline void os_desktop_ime_japanese_inline_refresh(os_desktop_ime_state_t *state) {
     os_desktop_ime_clear_candidates(state);
     static const struct {
         const char *romaji;
@@ -949,7 +1162,7 @@ static inline void os_desktop_ime_hangul_compose(const char *body,
     os_desktop_ime_hangul_flush(&ini, &med, &fin, output, capacity);
 }
 
-static inline void os_desktop_ime_hangul_refresh(os_desktop_ime_state_t *state) {
+static inline void os_desktop_ime_hangul_inline_refresh(os_desktop_ime_state_t *state) {
     os_desktop_ime_clear_candidates(state);
     os_desktop_ime_hangul_compose(state->body, state->preedit,
                                   sizeof(state->preedit));
@@ -1173,10 +1386,498 @@ static inline void os_desktop_ime_telex_convert(const char *raw, char *output,
         os_desktop_ime_append_cp(output, capacity, text[i]);
 }
 
-static inline void os_desktop_ime_telex_refresh(os_desktop_ime_state_t *state) {
+static inline void os_desktop_ime_telex_inline_refresh(os_desktop_ime_state_t *state) {
     os_desktop_ime_clear_candidates(state);
     os_desktop_ime_telex_convert(state->body, state->preedit,
                                  sizeof(state->preedit));
+}
+
+/* ------------------------------------------- dictionary/user candidates */
+
+static inline void os_desktop_ime_add_dict_entry(
+        os_desktop_ime_state_t *state, const os_ime_dictionary_t *dictionary,
+        const os_ime_dictionary_entry_t *entry, uint32_t consumed,
+        uint8_t flags) {
+    if (!state || !dictionary || !entry) return;
+    char text[OS_DESKTOP_IME_CANDIDATE_BYTES];
+    if (entry->text_length >= sizeof(text)) return;
+    memcpy(text, os_ime_dictionary_text(dictionary, entry), entry->text_length);
+    text[entry->text_length] = '\0';
+    os_desktop_ime_add_candidate_ex(state, text, consumed,
+                                     (uint8_t)(flags | OS_DESKTOP_IME_CANDIDATE_BASE));
+}
+
+static inline void os_desktop_ime_add_dict_exact(
+        os_desktop_ime_state_t *state, const os_ime_dictionary_t *dictionary,
+        const char *key, size_t key_length, uint32_t consumed, uint8_t flags,
+        uint32_t limit) {
+    if (!state || !dictionary || !dictionary->loaded || !key || !key_length ||
+        !limit)
+        return;
+    uint32_t count = 0;
+    uint32_t index = os_ime_dictionary_find(dictionary, key, key_length, &count);
+    for (uint32_t i = 0; i < count && i < limit; ++i)
+        os_desktop_ime_add_dict_entry(state, dictionary,
+                                      &dictionary->entries[index + i], consumed,
+                                      flags);
+}
+
+static inline void os_desktop_ime_top_insert(
+        const os_ime_dictionary_entry_t *top[], uint32_t *count, uint32_t limit,
+        const os_ime_dictionary_entry_t *entry) {
+    if (!top || !count || !limit || !entry) return;
+    uint32_t position = 0;
+    while (position < *count && top[position]->frequency >= entry->frequency)
+        ++position;
+    if (position >= limit) return;
+    if (*count < limit) ++*count;
+    for (uint32_t i = *count - 1U; i > position; --i)
+        top[i] = top[i - 1U];
+    top[position] = entry;
+}
+
+static inline void os_desktop_ime_add_dict_prefix(
+        os_desktop_ime_state_t *state, const os_ime_dictionary_t *dictionary,
+        const char *prefix, size_t prefix_length, uint32_t consumed,
+        uint8_t flags, uint32_t limit) {
+    if (!state || !dictionary || !dictionary->loaded || !prefix ||
+        !prefix_length || !limit)
+        return;
+    if (limit > 16U) limit = 16U;
+    const os_ime_dictionary_entry_t *top[16];
+    uint32_t top_count = 0;
+    uint32_t start = os_ime_dictionary_prefix_start(dictionary, prefix,
+                                                     prefix_length);
+    /* Keep the scan bounded; a prefix such as a single Korean syllable can
+     * match thousands of words in an installed dictionary. */
+    for (uint32_t i = start;
+         i < dictionary->entry_count && i < start + 4096U; ++i) {
+        const os_ime_dictionary_entry_t *entry = &dictionary->entries[i];
+        if (!os_ime_dictionary_key_has_prefix(dictionary, entry, prefix,
+                                               prefix_length))
+            break;
+        os_desktop_ime_top_insert(top, &top_count, limit, entry);
+    }
+    for (uint32_t i = 0; i < top_count; ++i)
+        os_desktop_ime_add_dict_entry(state, dictionary, top[i], consumed,
+                                      flags);
+}
+
+static inline void os_desktop_ime_add_user_matches(
+        os_desktop_ime_state_t *state, uint8_t engine, const char *key,
+        size_t key_length, int prefix, uint32_t consumed, uint8_t flags,
+        uint32_t limit) {
+    if (!state || !state->userdict || !state->userdict_enabled || !key ||
+        !key_length || !limit)
+        return;
+    if (limit > 16U) limit = 16U;
+    const os_ime_userdict_entry_t *matches[16];
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < state->userdict->count; ++i) {
+        const os_ime_userdict_entry_t *entry = &state->userdict->entries[i];
+        if (entry->engine != engine) continue;
+        if (prefix) {
+            if (entry->key_length < key_length ||
+                memcmp(entry->key, key, key_length) != 0)
+                continue;
+        } else {
+            if (entry->key_length != key_length ||
+                memcmp(entry->key, key, key_length) != 0)
+                continue;
+        }
+        uint32_t position = 0;
+        while (position < count &&
+               matches[position]->frequency >= entry->frequency)
+            ++position;
+        if (position >= limit) continue;
+        if (count < limit) ++count;
+        for (uint32_t j = count - 1U; j > position; --j)
+            matches[j] = matches[j - 1U];
+        matches[position] = entry;
+    }
+    for (uint32_t i = 0; i < count; ++i)
+        os_desktop_ime_add_candidate_ex(
+            state, matches[i]->text, consumed,
+            (uint8_t)(flags | OS_DESKTOP_IME_CANDIDATE_USER));
+}
+
+/* ------------------------------------------------------ beam DP (pinyin) */
+
+#define OS_DESKTOP_IME_DP_BEAM 8U
+#define OS_DESKTOP_IME_DP_ENTRIES_PER_KEY 4U
+#define OS_DESKTOP_IME_DP_MAX_INPUT 192U
+#define OS_DESKTOP_IME_DP_PENALTY 12.0f
+
+typedef struct {
+    float score;
+    uint16_t words;
+    char text[OS_DESKTOP_IME_CANDIDATE_BYTES];
+} os_desktop_ime_dp_state_t;
+
+typedef struct {
+    uint32_t count;
+    os_desktop_ime_dp_state_t states[OS_DESKTOP_IME_DP_BEAM];
+} os_desktop_ime_dp_bucket_t;
+
+static inline void os_desktop_ime_dp_bucket_add(
+        os_desktop_ime_dp_bucket_t *bucket, float score, const char *text,
+        uint16_t words) {
+    if (!bucket || !text) return;
+    for (uint32_t i = 0; i < bucket->count; ++i) {
+        if (strcmp(bucket->states[i].text, text) == 0) {
+            if (score > bucket->states[i].score) {
+                bucket->states[i].score = score;
+                bucket->states[i].words = words;
+                /* Restore the descending-score invariant after an update. */
+                for (uint32_t a = 1; a < bucket->count; ++a) {
+                    os_desktop_ime_dp_state_t moved = bucket->states[a];
+                    uint32_t j = a;
+                    while (j > 0 &&
+                           bucket->states[j - 1U].score < moved.score) {
+                        bucket->states[j] = bucket->states[j - 1U];
+                        --j;
+                    }
+                    bucket->states[j] = moved;
+                }
+            }
+            return;
+        }
+    }
+    uint32_t position = 0;
+    while (position < bucket->count &&
+           bucket->states[position].score >= score)
+        ++position;
+    if (bucket->count < OS_DESKTOP_IME_DP_BEAM) {
+        bucket->count++;
+    } else if (position >= OS_DESKTOP_IME_DP_BEAM) {
+        return;
+    }
+    for (uint32_t i = bucket->count - 1U; i > position; --i)
+        bucket->states[i] = bucket->states[i - 1U];
+    bucket->states[position].score = score;
+    bucket->states[position].words = words;
+    os_desktop_ime_copy_utf8(bucket->states[position].text,
+                             sizeof(bucket->states[position].text), text);
+}
+
+static inline uint32_t os_desktop_ime_dp_segment(
+        const os_ime_dictionary_t *dictionary, const char *input,
+        size_t input_length, int utf8, os_desktop_ime_dp_state_t *out,
+        uint32_t max_out) {
+    if (!dictionary || !dictionary->loaded || !input || !input_length ||
+        input_length > OS_DESKTOP_IME_DP_MAX_INPUT || !out || !max_out)
+        return 0;
+    size_t bucket_count = input_length + 1U;
+    os_desktop_ime_dp_bucket_t *buckets =
+        (os_desktop_ime_dp_bucket_t *)calloc(bucket_count, sizeof(*buckets));
+    if (!buckets) return 0;
+    buckets[0].count = 1;
+    buckets[0].states[0].score = 0.0f;
+    buckets[0].states[0].words = 0;
+    buckets[0].states[0].text[0] = '\0';
+    for (size_t position = 0; position < input_length; ++position) {
+        if (utf8 && position > 0 &&
+            (((unsigned char)input[position] & 0xC0U) == 0x80U))
+            continue;
+        os_desktop_ime_dp_bucket_t *bucket = &buckets[position];
+        if (!bucket->count) continue;
+        for (uint32_t s = 0; s < bucket->count; ++s) {
+            const os_desktop_ime_dp_state_t *state = &bucket->states[s];
+            size_t end = position;
+            while (end < input_length) {
+                size_t step = utf8 ? os_desktop_ime_utf8_size(input + end) : 1U;
+                if (!step || end + step > input_length) break;
+                end += step;
+                if (end - position > dictionary->max_key_length) break;
+                uint32_t count = 0;
+                uint32_t index = os_ime_dictionary_find(
+                    dictionary, input + position, end - position, &count);
+                if (!count) continue;
+                for (uint32_t e = 0; e < count &&
+                     e < OS_DESKTOP_IME_DP_ENTRIES_PER_KEY; ++e) {
+                    const os_ime_dictionary_entry_t *entry =
+                        &dictionary->entries[index + e];
+                    size_t used = strlen(state->text);
+                    if (used + entry->text_length >=
+                        OS_DESKTOP_IME_CANDIDATE_BYTES)
+                        continue;
+                    char text[OS_DESKTOP_IME_CANDIDATE_BYTES];
+                    memcpy(text, state->text, used);
+                    memcpy(text + used,
+                           os_ime_dictionary_text(dictionary, entry),
+                           entry->text_length);
+                    text[used + entry->text_length] = '\0';
+                    float score = state->score +
+                        logf((float)entry->frequency + 1.0f) -
+                        OS_DESKTOP_IME_DP_PENALTY;
+                    os_desktop_ime_dp_bucket_add(
+                        &buckets[end], score, text,
+                        (uint16_t)(state->words + 1U));
+                }
+            }
+        }
+    }
+    os_desktop_ime_dp_bucket_t *final = &buckets[input_length];
+    uint32_t result_count = final->count < max_out ? final->count : max_out;
+    for (uint32_t i = 0; i < result_count; ++i)
+        out[i] = final->states[i];
+    free(buckets);
+    return result_count;
+}
+
+static inline uint32_t os_desktop_ime_split_pinyin(
+        const char *body, size_t *starts, size_t *lengths, uint32_t max_parts) {
+    uint32_t count = 0;
+    size_t length = strlen(body);
+    size_t start = 0;
+    for (size_t i = 0; i <= length; ++i) {
+        if (i == length || body[i] == '\'') {
+            if (i > start) {
+                if (count >= max_parts) return count;
+                starts[count] = start;
+                lengths[count] = i - start;
+                ++count;
+            }
+            start = i + 1U;
+        }
+    }
+    return count;
+}
+
+static inline void os_desktop_ime_add_pinyin_dp_candidates(
+        os_desktop_ime_state_t *state, const os_ime_dictionary_t *dictionary) {
+    if (!state || !dictionary) return;
+    size_t starts[32];
+    size_t lengths[32];
+    uint32_t parts = os_desktop_ime_split_pinyin(state->body, starts, lengths,
+                                                 32U);
+    if (!parts) return;
+    os_desktop_ime_dp_bucket_t combined;
+    memset(&combined, 0, sizeof(combined));
+    os_desktop_ime_dp_bucket_add(&combined, 0.0f, "", 0);
+    for (uint32_t part = 0; part < parts; ++part) {
+        os_desktop_ime_dp_state_t results[OS_DESKTOP_IME_DP_BEAM];
+        uint32_t result_count = os_desktop_ime_dp_segment(
+            dictionary, state->body + starts[part], lengths[part], 0, results,
+            parts == 1U ? OS_DESKTOP_IME_DP_BEAM : 4U);
+        if (!result_count) return;
+        os_desktop_ime_dp_bucket_t next;
+        memset(&next, 0, sizeof(next));
+        for (uint32_t c = 0; c < combined.count; ++c) {
+            for (uint32_t r = 0; r < result_count; ++r) {
+                size_t used = strlen(combined.states[c].text);
+                size_t add = strlen(results[r].text);
+                if (used + add >= OS_DESKTOP_IME_CANDIDATE_BYTES) continue;
+                char text[OS_DESKTOP_IME_CANDIDATE_BYTES];
+                memcpy(text, combined.states[c].text, used);
+                memcpy(text + used, results[r].text, add);
+                text[used + add] = '\0';
+                os_desktop_ime_dp_bucket_add(
+                    &next, combined.states[c].score + results[r].score, text,
+                    (uint16_t)(combined.states[c].words + results[r].words));
+            }
+        }
+        combined = next;
+        if (!combined.count) return;
+    }
+    for (uint32_t i = 0; i < combined.count; ++i)
+        os_desktop_ime_add_candidate_ex(
+            state, combined.states[i].text, 0,
+            OS_DESKTOP_IME_CANDIDATE_DP |
+                OS_DESKTOP_IME_CANDIDATE_GENERATED);
+}
+
+/* ------------------------------------------- dictionary-backed refreshes */
+
+static inline int os_desktop_ime_pinyin_prefix_candidates(
+        os_desktop_ime_state_t *state, const os_ime_dictionary_t *dictionary) {
+    if (!state || !dictionary || !state->body[0]) return 0;
+    size_t body_length = strlen(state->body);
+    if (body_length < 4U) return 0;
+    size_t prefix_length = 0;
+    size_t first_apostrophe = 0;
+    while (first_apostrophe < body_length &&
+           state->body[first_apostrophe] != '\'')
+        ++first_apostrophe;
+    if (first_apostrophe < body_length) {
+        prefix_length = first_apostrophe;
+    } else {
+        for (size_t candidate = body_length - 1U; candidate >= 2U; --candidate) {
+            uint32_t count = 0;
+            (void)os_ime_dictionary_find(dictionary, state->body, candidate,
+                                         &count);
+            if (count) {
+                prefix_length = candidate;
+                break;
+            }
+            if (candidate == 2U) break;
+        }
+    }
+    if (prefix_length < 2U || prefix_length >= body_length) return 0;
+    os_desktop_ime_add_dict_exact(
+        state, dictionary, state->body, prefix_length,
+        (uint32_t)prefix_length,
+        OS_DESKTOP_IME_CANDIDATE_PREFIX, 8U);
+    os_desktop_ime_add_user_matches(
+        state, OS_DESKTOP_IME_ENGINE_PINYIN, state->body, prefix_length, 0,
+        (uint32_t)prefix_length,
+        OS_DESKTOP_IME_CANDIDATE_PREFIX, 4U);
+    return 1;
+}
+
+static inline void os_desktop_ime_pinyin_dictionary_refresh(
+        os_desktop_ime_state_t *state) {
+    if (!state || !state->dictionary) return;
+    os_desktop_ime_clear_candidates(state);
+    os_desktop_ime_copy(state->preedit, sizeof(state->preedit), state->body);
+    if (!state->body[0]) return;
+    if (state->userdict_enabled)
+        os_desktop_ime_add_user_matches(
+            state, OS_DESKTOP_IME_ENGINE_PINYIN, state->body,
+            strlen(state->body), 0, 0, 0, 8U);
+    os_desktop_ime_add_dict_exact(
+        state, state->dictionary, state->body, strlen(state->body), 0, 0, 16U);
+    os_desktop_ime_add_pinyin_dp_candidates(state, state->dictionary);
+    (void)os_desktop_ime_pinyin_prefix_candidates(state, state->dictionary);
+}
+
+static inline void os_desktop_ime_zhuyin_dictionary_refresh(
+        os_desktop_ime_state_t *state) {
+    if (!state || !state->dictionary) return;
+    os_desktop_ime_clear_candidates(state);
+    os_desktop_ime_copy(state->preedit, sizeof(state->preedit), state->body);
+    if (!state->body[0]) return;
+    if (state->userdict_enabled)
+        os_desktop_ime_add_user_matches(
+            state, OS_DESKTOP_IME_ENGINE_ZHUYIN, state->body,
+            strlen(state->body), 0, 0, 0, 8U);
+    os_desktop_ime_add_dict_exact(
+        state, state->dictionary, state->body, strlen(state->body), 0, 0, 16U);
+    os_desktop_ime_dp_state_t results[OS_DESKTOP_IME_DP_BEAM];
+    uint32_t result_count = os_desktop_ime_dp_segment(
+        state->dictionary, state->body, strlen(state->body), 1, results,
+        OS_DESKTOP_IME_DP_BEAM);
+    for (uint32_t i = 0; i < result_count; ++i)
+        os_desktop_ime_add_candidate_ex(
+            state, results[i].text, 0,
+            OS_DESKTOP_IME_CANDIDATE_DP |
+                OS_DESKTOP_IME_CANDIDATE_GENERATED);
+}
+
+static inline void os_desktop_ime_japanese_dictionary_refresh(
+        os_desktop_ime_state_t *state) {
+    if (!state || !state->dictionary) return;
+    os_desktop_ime_clear_candidates(state);
+    int incomplete = 0;
+    char hiragana[OS_DESKTOP_IME_TEXT_MAX];
+    static const struct {
+        const char *romaji;
+        const char *hiragana;
+    } phrases[] = {
+        {"konnichiwa", "こんにちは"},
+        {"konbanwa", "こんばんは"},
+        {"ohayou", "おはよう"},
+        {"arigatou", "ありがとう"},
+        {"sayounara", "さようなら"},
+        {"sumimasen", "すみません"},
+    };
+    const char *override_hiragana = NULL;
+    for (size_t i = 0; i < sizeof(phrases) / sizeof(phrases[0]); ++i) {
+        if (strcmp(state->body, phrases[i].romaji) == 0) {
+            override_hiragana = phrases[i].hiragana;
+            break;
+        }
+    }
+    if (override_hiragana)
+        os_desktop_ime_copy(hiragana, sizeof(hiragana), override_hiragana);
+    else
+        os_desktop_ime_romaji_convert(state->body, hiragana, sizeof(hiragana),
+                                      &incomplete);
+    os_desktop_ime_copy(state->preedit, sizeof(state->preedit), hiragana);
+    if (!hiragana[0] || incomplete) return;
+    if (state->userdict_enabled)
+        os_desktop_ime_add_user_matches(
+            state, OS_DESKTOP_IME_ENGINE_JAPANESE, hiragana, strlen(hiragana),
+            0, 0, 0, 8U);
+    os_desktop_ime_add_dict_exact(
+        state, state->dictionary, hiragana, strlen(hiragana), 0, 0, 16U);
+    os_desktop_ime_add_candidate_ex(state, hiragana, 0,
+                                     OS_DESKTOP_IME_CANDIDATE_LITERAL);
+    char katakana[OS_DESKTOP_IME_TEXT_MAX];
+    os_desktop_ime_hiragana_to_katakana(hiragana, katakana, sizeof(katakana));
+    os_desktop_ime_add_candidate_ex(state, katakana, 0,
+                                     OS_DESKTOP_IME_CANDIDATE_LITERAL);
+}
+
+static inline void os_desktop_ime_hangul_dictionary_refresh(
+        os_desktop_ime_state_t *state) {
+    if (!state || !state->dictionary) return;
+    os_desktop_ime_clear_candidates(state);
+    os_desktop_ime_hangul_compose(state->body, state->preedit,
+                                  sizeof(state->preedit));
+    if (!state->preedit[0]) return;
+    os_desktop_ime_add_candidate_ex(state, state->preedit, 0,
+                                     OS_DESKTOP_IME_CANDIDATE_LITERAL);
+    if (state->userdict_enabled)
+        os_desktop_ime_add_user_matches(
+            state, OS_DESKTOP_IME_ENGINE_HANGUL, state->preedit,
+            strlen(state->preedit), 1, 0, 0, 8U);
+    os_desktop_ime_add_dict_prefix(
+        state, state->dictionary, state->preedit, strlen(state->preedit), 0, 0,
+        16U);
+}
+
+static inline void os_desktop_ime_telex_dictionary_refresh(
+        os_desktop_ime_state_t *state) {
+    if (!state || !state->dictionary) return;
+    os_desktop_ime_clear_candidates(state);
+    os_desktop_ime_telex_convert(state->body, state->preedit,
+                                  sizeof(state->preedit));
+    if (!state->preedit[0]) return;
+    os_desktop_ime_add_candidate_ex(state, state->preedit, 0,
+                                     OS_DESKTOP_IME_CANDIDATE_LITERAL);
+    if (state->userdict_enabled)
+        os_desktop_ime_add_user_matches(
+            state, OS_DESKTOP_IME_ENGINE_TELEX, state->preedit,
+            strlen(state->preedit), 1, 0, 0, 8U);
+    os_desktop_ime_add_dict_prefix(
+        state, state->dictionary, state->preedit, strlen(state->preedit), 0, 0,
+        16U);
+}
+
+static inline void os_desktop_ime_pinyin_refresh(os_desktop_ime_state_t *state) {
+    if (state && state->dictionary && state->dictionary->loaded)
+        os_desktop_ime_pinyin_dictionary_refresh(state);
+    else
+        os_desktop_ime_pinyin_inline_refresh(state);
+}
+
+static inline void os_desktop_ime_zhuyin_refresh(os_desktop_ime_state_t *state) {
+    if (state && state->dictionary && state->dictionary->loaded)
+        os_desktop_ime_zhuyin_dictionary_refresh(state);
+    else
+        os_desktop_ime_zhuyin_inline_refresh(state);
+}
+
+static inline void os_desktop_ime_japanese_refresh(os_desktop_ime_state_t *state) {
+    if (state && state->dictionary && state->dictionary->loaded)
+        os_desktop_ime_japanese_dictionary_refresh(state);
+    else
+        os_desktop_ime_japanese_inline_refresh(state);
+}
+
+static inline void os_desktop_ime_hangul_refresh(os_desktop_ime_state_t *state) {
+    if (state && state->dictionary && state->dictionary->loaded)
+        os_desktop_ime_hangul_dictionary_refresh(state);
+    else
+        os_desktop_ime_hangul_inline_refresh(state);
+}
+
+static inline void os_desktop_ime_telex_refresh(os_desktop_ime_state_t *state) {
+    if (state && state->dictionary && state->dictionary->loaded)
+        os_desktop_ime_telex_dictionary_refresh(state);
+    else
+        os_desktop_ime_telex_inline_refresh(state);
 }
 
 /* ------------------------------------------------------------- public API */
@@ -1213,7 +1914,11 @@ static inline void os_desktop_ime_refresh(os_desktop_ime_state_t *state) {
 static inline int os_desktop_ime_space(os_desktop_ime_state_t *state) {
     if (!state) return 0;
     if (state->candidate_count) {
-        os_desktop_ime_commit_selected(state);
+        if (state->engine == OS_DESKTOP_IME_ENGINE_HANGUL ||
+            state->engine == OS_DESKTOP_IME_ENGINE_TELEX)
+            os_desktop_ime_commit_selected_suffix(state, " ");
+        else
+            os_desktop_ime_commit_selected(state);
         return 1;
     }
     if (!state->preedit[0] && !state->body[0]) {
@@ -1270,22 +1975,104 @@ static inline int os_desktop_ime_escape(os_desktop_ime_state_t *state) {
     return 1;
 }
 
+static inline uint32_t os_desktop_ime_map_punctuation(
+        uint32_t codepoint, int punctuation, int fullwidth) {
+    if (punctuation) {
+        switch (codepoint) {
+        case '!': return 0xFF01U;
+        case ',': return 0xFF0CU;
+        case '.': return 0x3002U;
+        case ':': return 0xFF1AU;
+        case ';': return 0xFF1BU;
+        case '?': return 0xFF1FU;
+        case '(': return 0xFF08U;
+        case ')': return 0xFF09U;
+        case '[': return 0x3010U;
+        case ']': return 0x3011U;
+        case '<': return 0x300AU;
+        case '>': return 0x300BU;
+        case '"': return 0x201CU;
+        case '\'': return 0x2018U;
+        case '`': return 0x2018U;
+        case '~': return 0xFF5EU;
+        case '-': return 0xFF0DU;
+        default: break;
+        }
+    }
+    if (fullwidth && codepoint >= 0x21U && codepoint <= 0x7EU)
+        return codepoint + 0xFEE0U;
+    return codepoint;
+}
+
+static inline int os_desktop_ime_select_digit(os_desktop_ime_state_t *state,
+                                               uint32_t digit) {
+    if (!state || !state->candidate_count || digit < 1U || digit > 9U)
+        return 0;
+    uint32_t page_size = state->page_size ? state->page_size : 7U;
+    uint32_t page = state->selected / page_size;
+    uint32_t index = page * page_size + digit - 1U;
+    if (index < state->candidate_count) {
+        state->selected = index;
+        os_desktop_ime_commit_selected(state);
+    }
+    return 1;
+}
+
+static inline int os_desktop_ime_page(os_desktop_ime_state_t *state,
+                                      int delta) {
+    if (!state || !state->candidate_count) return 0;
+    uint32_t page_size = state->page_size ? state->page_size : 7U;
+    uint32_t pages = (state->candidate_count + page_size - 1U) / page_size;
+    uint32_t page = state->selected / page_size;
+    int next = (int)page + delta;
+    if (next < 0) next = 0;
+    if (next >= (int)pages) next = (int)pages - 1;
+    state->selected = (uint32_t)next * page_size;
+    return 1;
+}
+
+static inline int os_desktop_ime_move(os_desktop_ime_state_t *state,
+                                      int delta) {
+    if (!state || !state->candidate_count) return 0;
+    int64_t next = (int64_t)state->selected + delta;
+    if (next < 0) next = (int64_t)state->candidate_count - 1;
+    if (next >= (int64_t)state->candidate_count) next = 0;
+    state->selected = (uint32_t)next;
+    return 1;
+}
+
+static inline void os_desktop_ime_toggle_english(
+        os_desktop_ime_state_t *state) {
+    if (!state) return;
+    state->english_mode = state->english_mode ? 0U : 1U;
+    if (state->english_mode) os_desktop_ime_clear_composition(state);
+}
+
+static inline int os_desktop_ime_toggle_fullwidth(
+        os_desktop_ime_state_t *state) {
+    if (!state) return 0;
+    state->fullwidth_mode = state->fullwidth_mode ? 0U : 1U;
+    return state->fullwidth_mode;
+}
+
 static inline int os_desktop_ime_char(os_desktop_ime_state_t *state,
                                       uint32_t codepoint) {
     if (!state || state->engine == OS_DESKTOP_IME_ENGINE_NONE) return 0;
     if (codepoint < 32U || codepoint > 126U) return 0;
 
-    if (codepoint >= '1' && codepoint <= '8' && state->candidate_count) {
-        state->selected = (uint32_t)(codepoint - '1');
-        if (state->selected >= state->candidate_count)
-            state->selected = state->candidate_count - 1U;
-        os_desktop_ime_commit_selected(state);
-        return 1;
+    /* Zhuyin uses the digit row as Bopomofo symbols.  When a full dictionary
+     * is active, plain digits must stay Bopomofo input; the service maps
+     * Shift+digit to candidate selection for that engine.  The small inline
+     * fallback keeps the historical plain-digit selection behavior. */
+    if (codepoint >= '1' && codepoint <= '9' && state->candidate_count &&
+        (state->engine != OS_DESKTOP_IME_ENGINE_ZHUYIN ||
+         !(state->dictionary && state->dictionary->loaded))) {
+        if (os_desktop_ime_select_digit(
+                state, (uint32_t)(codepoint - '0')))
+            return 1;
     }
 
     if (state->engine == OS_DESKTOP_IME_ENGINE_ZHUYIN) {
-        if (state->candidate_count && codepoint >= '0' && codepoint <= '9')
-            return 1;
         codepoint = os_desktop_ime_ascii_lower(codepoint);
         const char *symbol = g_os_desktop_zhuyin_keys[(unsigned)codepoint];
         if (!symbol) return 0;
@@ -1329,12 +2116,41 @@ static inline int os_desktop_ime_char(os_desktop_ime_state_t *state,
             return 1;
         }
     }
+    uint32_t mapped = os_desktop_ime_map_punctuation(
+        codepoint, state->punctuation_mode, state->fullwidth_mode);
     if (state->preedit[0]) {
+        const char *base = state->preedit;
+        if (state->candidate_count) {
+            uint32_t index = state->selected;
+            if (index >= state->candidate_count) index = 0;
+            if (state->candidate_flags[index] &
+                OS_DESKTOP_IME_CANDIDATE_PREFIX)
+                index = 0;
+            base = state->candidates[index];
+            uint32_t consumed = state->candidate_consumed[index];
+            uint32_t body_length = (uint32_t)strlen(state->body);
+            if (consumed == 0 || consumed > body_length)
+                consumed = body_length;
+            if (consumed == body_length) {
+                char key[OS_DESKTOP_IME_BODY_MAX];
+                os_desktop_ime_learning_key(state, key, sizeof(key));
+                os_desktop_ime_learn_candidate(
+                    state, key, base, index, state->candidate_flags[index]);
+            }
+        }
         char text[OS_DESKTOP_IME_TEXT_MAX];
-        os_desktop_ime_copy(text, sizeof(text), state->preedit);
-        os_desktop_ime_append_cp(text, sizeof(text), codepoint);
+        os_desktop_ime_copy(text, sizeof(text), base);
+        os_desktop_ime_append_cp(text, sizeof(text), mapped);
         os_desktop_ime_set_commit(state, text);
         return 1;
+    }
+    if (mapped != codepoint || state->punctuation_mode ||
+        state->fullwidth_mode) {
+        char text[8] = "";
+        if (os_desktop_ime_append_cp(text, sizeof(text), mapped)) {
+            os_desktop_ime_set_commit(state, text);
+            return 1;
+        }
     }
     return 0;
 }

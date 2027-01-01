@@ -336,7 +336,7 @@ static const os_settings_category_t g_settings_categories[] = {
         OS_SETTINGS_PANEL_NONE, 0, OS_SETTINGS_ICON_PEN,
         OS_SETTINGS_COLOR_PURPLE),
     OS_SETTINGS_CATEGORY_ENTRY("INPUT METHOD", "Input method",
-        "Choose one of 43 languages and keyboards or a built-in basic IME.",
+        "Choose one of 43 languages and keyboards or an open-data IME.",
         SETTINGS_PAGE_INPUT_METHOD, OS_SETTINGS_GROUP_INPUT,
         OS_SETTINGS_PANEL_INPUT_METHOD, 0, OS_SETTINGS_ICON_KEYBOARD,
         OS_SETTINGS_COLOR_CYAN),
@@ -672,6 +672,10 @@ typedef struct {
     uint32_t input_language_pending;
     const char *language_query;
     int language_search_active;
+    int ime_preferences_known;
+    uint32_t ime_page_size;
+    uint32_t ime_preferences_flags;
+    uint32_t ime_user_dictionary_count;
     /* time */
     int time_format_known;
     uint32_t time_format;
@@ -708,6 +712,11 @@ typedef struct {
     /* session lock */
     int session_lock_known;
     uint32_t session_lock_state;
+    /* single local account (the OS has exactly one; there is no user list) */
+    int account_info_known;
+    uint32_t account_flags;
+    const char *account_username;
+    const char *account_display_name;
     /* drivers */
     os_settings_list_item_t driver_items[OS_SETTINGS_MAX_DRIVERS];
     uint32_t driver_count;

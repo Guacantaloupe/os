@@ -132,8 +132,18 @@ typedef struct {
 } os_builtin_app_launch_policy_v1_t;
 
 /* Add only trusted, built-in applications here. The zero sentinel keeps an
- * empty policy catalog valid C and grants no additional arguments or roots. */
-#define OS_BUILTIN_APP_LAUNCH_POLICY_CATALOG_V1(ENTRY)
+ * empty policy catalog valid C and grants no additional arguments or roots.
+ *
+ * The input-method service is launched through the immutable service catalog.
+ * It needs to read the staged IME dictionaries and the shared language
+ * selection from /data/system, and to own its per-user dictionary under
+ * /data/system/ime.  Grant only those roots (plus the mlibc runtime at /lib);
+ * no other application receives these paths. */
+#define OS_BUILTIN_APP_LAUNCH_POLICY_CATALOG_V1(ENTRY) \
+    ENTRY(OS_SERVICE_ENTRY_WAYLAND_INPUT_METHOD, NULL, 0U, NULL, 0U, \
+          ((const char *const []){"/lib", "/data/system", "/ext/system"}), 3U, \
+          ((const char *const []){"/lib"}), 1U, \
+          ((const char *const []){"/data/system/ime", "/ext/system/ime"}), 2U)
 
 /* Keep the launch registry and the compositor's user-visible catalog derived
  * from the same boot-verified entries. The generated package entries come

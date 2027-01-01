@@ -20,16 +20,23 @@
 #include "input-method-unstable-v2-client-header.h"
 #include "wayland_compose.h"
 #include "abi/desktop_input_language_config.h"
+#include "abi/desktop_ime_preferences.h"
 #include "abi/desktop_language.h"
 #include "desktop_input_engine.h"
+#include "desktop_ime_font.h"
 #include "desktop_keyboard_input.h"
 
 #define OS_WAYLAND_SOCKET "/os-wayland-0"
 #define SURROUNDING_TEXT_CAPACITY 4096U
 #define KEYMAP_CAPACITY 32768U
-#define POPUP_WIDTH 128U
-#define POPUP_HEIGHT 28U
+#define POPUP_WIDTH 720U
+#define POPUP_HEIGHT 260U
+#define POPUP_TEXT_CAPACITY 2048U
 #define POPUP_BUFFER_COUNT 3U
+#define IME_DATA_DIR "/data/system/ime"
+#define IME_DATA_DIR_FALLBACK "/ext/system/ime"
+#define IME_USERDICT_NAME "user-dictionary-v1"
+#define IME_FONT_NAME "font.bin"
 
 typedef struct input_method_state input_method_state_t;
 
@@ -53,7 +60,7 @@ struct input_method_state {
     struct wl_surface *popup_surface;
     struct zwp_input_popup_surface_v2 *popup_role;
     input_method_popup_buffer_t popup_buffers[POPUP_BUFFER_COUNT];
-    char popup_text[24];
+    char popup_text[POPUP_TEXT_CAPACITY];
     uint32_t done_serial;
     uint32_t modifiers_depressed;
     uint32_t modifiers_latched;
@@ -66,8 +73,18 @@ struct input_method_state {
     uint64_t language_generation;
     int language_config_loaded;
     os_desktop_ime_state_t ime;
+    os_ime_dictionary_t dictionary;
+    uint8_t dictionary_engine;
+    os_ime_userdict_t userdict;
+    int userdict_loaded;
+    os_ime_font_t font;
+    int font_loaded;
+    uint32_t ime_preferences_generation;
+    uint32_t ime_preferences_loaded;
+    uint32_t userdict_clear_generation;
     uint8_t compose_stage;
     char compose_first;
+    uint8_t dead_code;
     int surrounding_valid;
     uint32_t surrounding_length;
     uint32_t surrounding_cursor;
@@ -118,6 +135,22 @@ static const uint8_t *input_method_popup_glyph(unsigned char character,
     }
     if (character == ':') {
         punctuation[1] = punctuation[2] = 0x24;
+        return punctuation;
+    }
+    if (character == '/') {
+        punctuation[0] = 0x20; punctuation[1] = 0x10;
+        punctuation[2] = 0x08; punctuation[3] = 0x04;
+        punctuation[4] = 0x02;
+        return punctuation;
+    }
+    if (character == '>') {
+        punctuation[0] = 0x02; punctuation[1] = 0x04;
+        punctuation[2] = 0x08; punctuation[3] = 0x04;
+        punctuation[4] = 0x02;
+        return punctuation;
+    }
+    if (character == '\'') {
+        punctuation[2] = 0x04; punctuation[3] = 0x03;
         return punctuation;
     }
     return NULL;
@@ -194,7 +227,8 @@ static int input_method_popup_buffer_create(input_method_state_t *state,
 }
 
 static void input_method_popup_draw(input_method_popup_buffer_t *buffer,
-                                    const char *text) {
+                                    const char *text,
+                                    const os_ime_font_t *font) {
     if (!buffer || !buffer->pixels || !text) return;
     const uint32_t background = 0xff202938U;
     const uint32_t border = 0xff63758cU;
@@ -207,24 +241,81 @@ static void input_method_popup_draw(input_method_popup_buffer_t *buffer,
                 edge ? border : background;
         }
     }
+    const uint32_t line_height = 20U;
     uint32_t x = 8U;
-    const uint32_t y = 10U;
-    for (const unsigned char *cursor = (const unsigned char *)text;
-         *cursor && x + 5U < POPUP_WIDTH - 6U; ++cursor) {
-        if (*cursor == ' ') {
-            x += 6U;
+    uint32_t y = 10U;
+    int line_full = 0;
+    const unsigned char *cursor = (const unsigned char *)text;
+    while (*cursor) {
+        size_t step = os_desktop_ime_utf8_size((const char *)cursor);
+        if (!step) break;
+        uint32_t codepoint = os_desktop_ime_utf8_decode((const char *)cursor,
+                                                         step);
+        if (codepoint == '\n') {
+            x = 8U;
+            y += line_height;
+            line_full = 0;
+            if (y + 1U >= POPUP_HEIGHT) break;
+            cursor += step;
             continue;
         }
-        uint8_t punctuation[5] = {0};
-        const uint8_t *glyph = input_method_popup_glyph(*cursor, punctuation);
-        if (glyph) {
-            for (uint32_t column = 0; column < 5U; ++column)
-                for (uint32_t row = 0; row < 7U; ++row)
-                    if (glyph[column] & (1U << row))
-                        buffer->pixels[(size_t)(y + row) * POPUP_WIDTH +
-                                       x + column] = foreground;
+        if (codepoint == '\r') {
+            cursor += step;
+            continue;
         }
-        x += 6U;
+        if (line_full) {
+            cursor += step;
+            continue;
+        }
+        if (codepoint == ' ') {
+            x += 6U;
+        } else if (codepoint < 0x80U) {
+            uint8_t punctuation[5] = {0};
+            const uint8_t *glyph = input_method_popup_glyph(
+                (unsigned char)codepoint, punctuation);
+            if (!glyph) {
+                x += 6U;
+            } else if (x + 6U >= POPUP_WIDTH - 1U) {
+                line_full = 1;
+            } else {
+                for (uint32_t column = 0; column < 5U; ++column)
+                    for (uint32_t row = 0; row < 7U; ++row)
+                        if (glyph[column] & (1U << row))
+                            buffer->pixels[(size_t)(y + row) * POPUP_WIDTH +
+                                           x + column] = foreground;
+                x += 6U;
+            }
+        } else {
+            const os_ime_font_glyph_t *glyph =
+                font && font->loaded ? os_ime_font_lookup(font, codepoint)
+                                     : NULL;
+            if (!glyph) {
+                x += 8U;
+            } else if (x + glyph->width + 1U >= POPUP_WIDTH - 1U) {
+                line_full = 1;
+            } else {
+                for (uint32_t row = 0; row < 16U; ++row) {
+                    if (glyph->width == 16U) {
+                        uint16_t bits = (uint16_t)((uint16_t)glyph->bitmap[row * 2U]
+                                          << 8) |
+                                        glyph->bitmap[row * 2U + 1U];
+                        for (uint32_t column = 0; column < 16U; ++column)
+                            if (bits & (uint16_t)(0x8000U >> column))
+                                buffer->pixels[(size_t)(y + row) * POPUP_WIDTH +
+                                               x + column] = foreground;
+                    } else {
+                        uint8_t bits = glyph->bitmap[row * 2U + 1U];
+                        for (uint32_t column = 0; column < 8U; ++column)
+                            if (bits & (uint8_t)(0x80U >> column))
+                                buffer->pixels[(size_t)(y + row) * POPUP_WIDTH +
+                                               x + column] = foreground;
+                    }
+                }
+                x += glyph->width + 1U;
+            }
+        }
+        if (x + 8U >= POPUP_WIDTH - 1U) line_full = 1;
+        cursor += step;
     }
 }
 
@@ -270,7 +361,8 @@ static void input_method_popup_update(input_method_state_t *state) {
         state->popup_dirty = 0;
         return;
     }
-    input_method_popup_draw(buffer, state->popup_text);
+    input_method_popup_draw(buffer, state->popup_text,
+                            state->font_loaded ? &state->font : NULL);
     buffer->busy = 1;
     state->popup_dirty = 0;
     wl_surface_attach(state->popup_surface, buffer->proxy, 0, 0);
@@ -387,13 +479,185 @@ static int input_method_language_config_read(
     return status;
 }
 
+static const char *input_method_ime_dictionary_name(uint8_t engine) {
+    switch (engine) {
+    case OS_DESKTOP_IME_ENGINE_PINYIN: return "pinyin.dict";
+    case OS_DESKTOP_IME_ENGINE_ZHUYIN: return "zhuyin.dict";
+    case OS_DESKTOP_IME_ENGINE_JAPANESE: return "japanese.dict";
+    case OS_DESKTOP_IME_ENGINE_HANGUL: return "korean.dict";
+    case OS_DESKTOP_IME_ENGINE_TELEX: return "vietnamese.dict";
+    default: return NULL;
+    }
+}
+
+static void input_method_ime_data_path(const char *name, int fallback,
+                                       char *path, size_t capacity) {
+    snprintf(path, capacity, "%s/%s", fallback ? IME_DATA_DIR_FALLBACK
+                                               : IME_DATA_DIR, name);
+}
+
+static void input_method_ime_load_dictionary(input_method_state_t *state) {
+    if (!state) return;
+    uint8_t engine = state->ime.engine;
+    if (state->dictionary_engine == engine &&
+        ((engine == OS_DESKTOP_IME_ENGINE_NONE && state->ime.dictionary == NULL) ||
+         (state->dictionary.loaded && state->ime.dictionary == &state->dictionary)))
+        return;
+    if (state->ime.dictionary == &state->dictionary ||
+        state->dictionary.loaded)
+        os_ime_dictionary_unload(&state->dictionary);
+    state->ime.dictionary = NULL;
+    state->dictionary_engine = engine;
+    const char *name = input_method_ime_dictionary_name(engine);
+    if (!name) return;
+    char path[256];
+    input_method_ime_data_path(name, 0, path, sizeof(path));
+    if (os_ime_dictionary_load(&state->dictionary, path) != 0) {
+        input_method_ime_data_path(name, 1, path, sizeof(path));
+        if (os_ime_dictionary_load(&state->dictionary, path) != 0) {
+            printf("Input method dictionary missing: engine=%u name=%s\n",
+                   (unsigned)engine, name);
+            fflush(stdout);
+            return;
+        }
+    }
+    state->ime.dictionary = &state->dictionary;
+    printf("Input method dictionary loaded: engine=%u entries=%u bytes=%u path=%s\n",
+           (unsigned)engine, state->dictionary.entry_count,
+           (unsigned)(OS_IME_DICTIONARY_HEADER_BYTES +
+                      state->dictionary.entry_count * OS_IME_DICTIONARY_ENTRY_BYTES +
+                      state->dictionary.string_pool_size),
+           state->dictionary.path);
+    fflush(stdout);
+}
+
+static void input_method_ime_load_userdict(input_method_state_t *state) {
+    if (!state) return;
+    char path[256];
+    input_method_ime_data_path(IME_USERDICT_NAME, 0, path, sizeof(path));
+    if (os_ime_userdict_load_file(&state->userdict, path) != 0) {
+        input_method_ime_data_path(IME_USERDICT_NAME, 1, path, sizeof(path));
+        if (os_ime_userdict_load_file(&state->userdict, path) != 0) {
+            os_ime_userdict_init(&state->userdict);
+            printf("Input method user dictionary empty\n");
+            fflush(stdout);
+            state->userdict_loaded = 1;
+            return;
+        }
+    }
+    state->userdict_loaded = 1;
+    printf("Input method user dictionary loaded: entries=%u path=%s\n",
+           state->userdict.count, path);
+    fflush(stdout);
+}
+
+static void input_method_ime_save_userdict(input_method_state_t *state) {
+    if (!state || !state->userdict.dirty) return;
+    char path[256];
+    input_method_ime_data_path(IME_USERDICT_NAME, 0, path, sizeof(path));
+    if (os_ime_userdict_save_file(&state->userdict, path) != 0) {
+        input_method_ime_data_path(IME_USERDICT_NAME, 1, path, sizeof(path));
+        if (os_ime_userdict_save_file(&state->userdict, path) != 0) {
+            puts("Input method user dictionary save failed");
+            fflush(stdout);
+            return;
+        }
+    }
+    int sync_fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (sync_fd >= 0) {
+        (void)fsync(sync_fd);
+        (void)close(sync_fd);
+    }
+    printf("Input method user dictionary saved: entries=%u\n",
+           state->userdict.count);
+    fflush(stdout);
+}
+
+static void input_method_ime_load_font(input_method_state_t *state) {
+    if (!state) return;
+    char path[256];
+    input_method_ime_data_path(IME_FONT_NAME, 0, path, sizeof(path));
+    if (os_ime_font_load(&state->font, path) != 0) {
+        input_method_ime_data_path(IME_FONT_NAME, 1, path, sizeof(path));
+        if (os_ime_font_load(&state->font, path) != 0) {
+            state->font_loaded = 0;
+            puts("Input method popup font missing");
+            fflush(stdout);
+            return;
+        }
+    }
+    state->font_loaded = 1;
+    printf("Input method popup font loaded: glyphs=%u path=%s\n",
+           state->font.count, state->font.path);
+    fflush(stdout);
+}
+
+static void input_method_ime_apply_preferences(
+        input_method_state_t *state, uint32_t page_size, uint32_t flags) {
+    if (!state) return;
+    os_desktop_ime_set_preferences(
+        &state->ime, page_size,
+        (flags & OS_DESKTOP_IME_PREF_FULLWIDTH) != 0,
+        (flags & OS_DESKTOP_IME_PREF_PUNCTUATION) != 0,
+        (flags & OS_DESKTOP_IME_PREF_SHOW_CANDIDATES) != 0,
+        (flags & OS_DESKTOP_IME_PREF_USER_DICTIONARY) != 0);
+}
+
+static void input_method_ime_load_preferences_file(input_method_state_t *state) {
+    if (!state) return;
+    os_desktop_ime_preferences_t preferences;
+    int status = -1;
+    int fd = open(OS_DESKTOP_IME_PREFERENCES_PATH,
+                  O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        fd = open(OS_DESKTOP_IME_PREFERENCES_FALLBACK_PATH,
+                  O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        struct stat info;
+        if (fstat(fd, &info) == 0 && info.st_size == (off_t)sizeof(preferences) &&
+            read(fd, &preferences, sizeof(preferences)) ==
+                (ssize_t)sizeof(preferences) &&
+            os_desktop_ime_preferences_valid(&preferences))
+            status = 0;
+        (void)close(fd);
+    }
+    if (status == 0) {
+        input_method_ime_apply_preferences(state, preferences.page_size,
+                                           preferences.flags);
+        state->ime_preferences_generation = preferences.generation;
+        state->ime_preferences_loaded = 1;
+        state->userdict_clear_generation =
+            preferences.userdict_clear_generation;
+        printf("Input method preferences restored: generation=%llu page=%u flags=%u\n",
+               (unsigned long long)preferences.generation,
+               preferences.page_size, preferences.flags);
+        fflush(stdout);
+    }
+}
+
+static void input_method_ime_initialize_data(input_method_state_t *state) {
+    if (!state) return;
+    os_desktop_ime_init(&state->ime, OS_DESKTOP_IME_ENGINE_NONE);
+    os_ime_userdict_init(&state->userdict);
+    state->userdict_loaded = 0;
+    state->dictionary_engine = 0xFFU;
+    input_method_ime_load_userdict(state);
+    input_method_ime_load_font(state);
+    input_method_ime_load_preferences_file(state);
+    state->ime.userdict = &state->userdict;
+    input_method_ime_load_dictionary(state);
+}
+
 static void input_method_language_apply(input_method_state_t *state,
                                         uint32_t locale_id, uint32_t layout,
                                         uint8_t engine, uint64_t generation) {
     if (!state || layout >= OS_DESKTOP_KEYBOARD_LAYOUT_COUNT) return;
     state->language_layout = layout;
     state->language_generation = generation;
-    os_desktop_ime_init(&state->ime, engine);
+    state->dead_code = 0;
+    os_desktop_ime_set_engine(&state->ime, engine);
+    input_method_ime_load_dictionary(state);
+    state->ime.userdict = &state->userdict;
     state->language_config_loaded = 1;
     if (state->active) input_method_send_preedit(state, "", 0, 0);
     const char *locale = locale_id < OS_DESKTOP_LANGUAGE_COUNT
@@ -435,6 +699,40 @@ static void input_method_language_marker(input_method_state_t *state,
                                            engine);
 }
 
+static void input_method_ime_preferences_marker(input_method_state_t *state,
+                                                 const char *keymap) {
+    if (!state || !keymap) return;
+    const char *marker = strstr(keymap, "OS_IME_PREFERENCES");
+    if (!marker) return;
+    unsigned long long generation = 0;
+    unsigned int page = 0, flags = 0, cleargen = 0;
+    if (sscanf(marker, "OS_IME_PREFERENCES generation=%llu page=%u "
+               "flags=%u cleargen=%u",
+               &generation, &page, &flags, &cleargen) != 4)
+        return;
+    if (page < OS_DESKTOP_IME_PAGE_SIZE_MIN ||
+        page > OS_DESKTOP_IME_PAGE_SIZE_MAX || (page & 1U) == 0U ||
+        (flags & ~OS_DESKTOP_IME_PREF_ALL_MASK) != 0)
+        return;
+    if (!state->ime_preferences_loaded ||
+        generation > state->ime_preferences_generation) {
+        input_method_ime_apply_preferences(state, page, flags);
+        state->ime_preferences_generation = generation;
+        state->ime_preferences_loaded = 1;
+        printf("Input method preferences applied: generation=%llu page=%u flags=%u\n",
+               generation, page, flags);
+        fflush(stdout);
+    }
+    if (cleargen > state->userdict_clear_generation) {
+        os_ime_userdict_clear(&state->userdict, 0xFFU);
+        state->userdict_clear_generation = cleargen;
+        input_method_ime_save_userdict(state);
+        printf("Input method user dictionary cleared: generation=%u\n",
+               cleargen);
+        fflush(stdout);
+    }
+}
+
 static int input_method_language_poll(input_method_state_t *state) {
     if (!state) return 0;
     os_desktop_input_language_config_t config;
@@ -460,10 +758,11 @@ static int input_method_language_poll(input_method_state_t *state) {
 
 static void input_method_cancel_compose(input_method_state_t *state,
                                         int notify) {
-    int pending = state && state->compose_stage;
+    int pending = state && (state->compose_stage || state->dead_code);
     if (!state) return;
     state->compose_stage = 0;
     state->compose_first = '\0';
+    state->dead_code = 0;
     if (pending && notify)
         input_method_send_preedit(state, "", 0, 0);
 }
@@ -618,38 +917,73 @@ static void input_method_ime_popup_text(input_method_state_t *state,
                                         char *text, size_t capacity) {
     if (!state || !text || !capacity) return;
     text[0] = '\0';
-    if (!state->ime.candidate_count) return;
-    if (state->ime.engine == OS_DESKTOP_IME_ENGINE_PINYIN) {
-        snprintf(text, capacity, "%s %uC", state->ime.body,
-                 state->ime.candidate_count);
-    } else if (state->ime.engine == OS_DESKTOP_IME_ENGINE_ZHUYIN) {
-        snprintf(text, capacity, "ZHUYIN %uC", state->ime.candidate_count);
-    } else if (state->ime.engine == OS_DESKTOP_IME_ENGINE_JAPANESE) {
-        snprintf(text, capacity, "KANA %uC", state->ime.candidate_count);
+    if (!state->ime.show_candidates || !state->ime.candidate_count) return;
+    uint32_t page_size = state->ime.page_size ? state->ime.page_size : 7U;
+    uint32_t page = state->ime.selected / page_size;
+    uint32_t pages = (state->ime.candidate_count + page_size - 1U) / page_size;
+    os_desktop_ime_append(text, capacity, "CAND ");
+    char numbers[32];
+    snprintf(numbers, sizeof(numbers), "%u/%u", page + 1U, pages);
+    os_desktop_ime_append(text, capacity, numbers);
+    os_desktop_ime_append(text, capacity, "  ");
+    os_desktop_ime_append(text, capacity, state->ime.preedit[0]
+        ? state->ime.preedit : state->ime.body);
+    uint32_t start = page * page_size;
+    uint32_t end = start + page_size;
+    if (end > state->ime.candidate_count) end = state->ime.candidate_count;
+    for (uint32_t i = start; i < end; ++i) {
+        os_desktop_ime_append(text, capacity, "\n");
+        os_desktop_ime_append(text, capacity,
+                              i == state->ime.selected ? ">" : " ");
+        snprintf(numbers, sizeof(numbers), "%u. ", i - start + 1U);
+        os_desktop_ime_append(text, capacity, numbers);
+        os_desktop_ime_append(text, capacity, state->ime.candidates[i]);
     }
+}
+
+static void input_method_send_commit_preedit(input_method_state_t *state,
+                                              const char *commit,
+                                              const char *preedit) {
+    if (!state || !state->active || !state->input_method) return;
+    size_t length = preedit ? strlen(preedit) : 0;
+    zwp_input_method_v2_set_preedit_string(state->input_method,
+        preedit ? preedit : "", (int32_t)length, (int32_t)length);
+    zwp_input_method_v2_commit_string(state->input_method, commit);
+    zwp_input_method_v2_commit(state->input_method, state->done_serial);
 }
 
 static void input_method_ime_publish(input_method_state_t *state) {
     if (!state) return;
     char commit[OS_DESKTOP_IME_TEXT_MAX];
-    if (os_desktop_ime_take_commit(&state->ime, commit, sizeof(commit))) {
+    int has_commit = os_desktop_ime_take_commit(&state->ime, commit,
+                                                sizeof(commit));
+    const char *preedit = state->ime.preedit;
+    int has_preedit = preedit[0] != '\0';
+    if (!has_commit && !has_preedit) {
+        input_method_send_preedit(state, "", 0, 0);
+        input_method_popup_hide(state);
+        return;
+    }
+    if (has_commit && !has_preedit) {
         input_method_send_commit(state, commit);
         return;
     }
-    int32_t length = (int32_t)strlen(state->ime.preedit);
-    if (length > 0) {
-        input_method_send_preedit(state, state->ime.preedit, length, length);
-        char popup[24];
-        input_method_ime_popup_text(state, popup, sizeof(popup));
-        if (popup[0]) input_method_popup_show(state, popup);
-        else input_method_popup_hide(state);
+    if (has_commit) {
+        printf("Input method partial commit: preedit=%s\n", preedit);
+        fflush(stdout);
+        input_method_send_commit_preedit(state, commit, preedit);
     } else {
-        input_method_send_preedit(state, "", 0, 0);
-        input_method_popup_hide(state);
+        int32_t length = (int32_t)strlen(preedit);
+        input_method_send_preedit(state, preedit, length, length);
     }
+    char popup[POPUP_TEXT_CAPACITY];
+    input_method_ime_popup_text(state, popup, sizeof(popup));
+    if (popup[0]) input_method_popup_show(state, popup);
+    else input_method_popup_hide(state);
 }
 
-static void input_method_ime_key(input_method_state_t *state, uint32_t key) {
+static void input_method_ime_key_inner(input_method_state_t *state,
+                                        uint32_t key) {
     if (!state) return;
     uint32_t codepoint = os_desktop_keyboard_char(
         state->language_layout, key, input_method_shift_down(state),
@@ -660,6 +994,40 @@ static void input_method_ime_key(input_method_state_t *state, uint32_t key) {
             input_method_ime_publish(state);
         } else {
             input_method_backspace(state);
+        }
+        return;
+    }
+    if (key == 111U) {
+        if (os_desktop_ime_backspace(&state->ime))
+            input_method_ime_publish(state);
+        else
+            input_method_backspace(state);
+        return;
+    }
+    if (key == 104U || key == 109U) {
+        if (os_desktop_ime_page(&state->ime, key == 104U ? -1 : 1)) {
+            printf("Input method candidate page: selected=%u count=%u\n",
+                   state->ime.selected, state->ime.candidate_count);
+            fflush(stdout);
+            input_method_ime_publish(state);
+        }
+        return;
+    }
+    if (key == 103U || key == 105U) {
+        if (os_desktop_ime_move(&state->ime, -1)) {
+            printf("Input method candidate move: selected=%u count=%u\n",
+                   state->ime.selected, state->ime.candidate_count);
+            fflush(stdout);
+            input_method_ime_publish(state);
+        }
+        return;
+    }
+    if (key == 108U || key == 106U) {
+        if (os_desktop_ime_move(&state->ime, 1)) {
+            printf("Input method candidate move: selected=%u count=%u\n",
+                   state->ime.selected, state->ime.candidate_count);
+            fflush(stdout);
+            input_method_ime_publish(state);
         }
         return;
     }
@@ -693,11 +1061,60 @@ static void input_method_ime_key(input_method_state_t *state, uint32_t key) {
     }
 }
 
+static void input_method_ime_key(input_method_state_t *state, uint32_t key) {
+    input_method_ime_key_inner(state, key);
+    input_method_ime_save_userdict(state);
+}
+
 static void input_method_direct_key(input_method_state_t *state,
                                     uint32_t key) {
+    int shift = input_method_shift_down(state);
+    int caps = input_method_caps_on(state);
+    int altgr = input_method_altgr_down(state);
     uint32_t codepoint = os_desktop_keyboard_char(
-        state->language_layout, key, input_method_shift_down(state),
-        input_method_caps_on(state), input_method_altgr_down(state));
+        state->language_layout, key, shift, caps, altgr);
+    uint8_t dead = os_desktop_keyboard_dead(
+        state->language_layout, key, shift, caps, altgr);
+    if (dead) {
+        if (state->dead_code) {
+            const char *previous =
+                os_desktop_dead_spacing(state->dead_code);
+            if (previous && previous[0] && strcmp(previous, "?") != 0)
+                input_method_send_commit(state, previous);
+            else
+                input_method_send_preedit(state, "", 0, 0);
+        }
+        state->dead_code = dead;
+        const char *spacing = os_desktop_dead_spacing(dead);
+        if (spacing && spacing[0])
+            input_method_send_preedit(state, spacing,
+                                      (int32_t)strlen(spacing),
+                                      (int32_t)strlen(spacing));
+        else
+            input_method_send_preedit(state, "", 0, 0);
+        printf("Dead key armed: %s\n", os_desktop_dead_name(dead));
+        fflush(stdout);
+        return;
+    }
+    if (state->dead_code) {
+        uint32_t composed = codepoint
+            ? os_desktop_dead_compose(codepoint, state->dead_code) : 0;
+        const char *spacing = os_desktop_dead_spacing(state->dead_code);
+        if (composed) {
+            state->dead_code = 0;
+            input_method_send_codepoint(state, composed);
+            return;
+        }
+        if (codepoint) {
+            char text[32] = "";
+            if (spacing && spacing[0] && strcmp(spacing, "?") != 0)
+                os_desktop_ime_append(text, sizeof(text), spacing);
+            os_desktop_ime_append_cp(text, sizeof(text), codepoint);
+            state->dead_code = 0;
+            input_method_send_commit(state, text);
+            return;
+        }
+    }
     if (codepoint) input_method_send_codepoint(state, codepoint);
 }
 
@@ -727,6 +1144,7 @@ static void input_method_grab_keymap(
          * This is the live, immediate control channel; the on-disk record
          * remains the persistence and reboot fallback. */
         input_method_language_marker(state, keymap);
+        input_method_ime_preferences_marker(state, keymap);
         state->dvorak = state->language_layout ==
                 OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK ||
             (used && strstr(keymap, "Dvorak") != NULL);
@@ -747,21 +1165,63 @@ static void input_method_grab_key(
      * first character after a Settings or shortcut switch on the new layout
      * even if a scheduler stall delayed the periodic 100 ms poll. */
     (void)input_method_language_poll(state);
+    uint32_t modifiers = state->modifiers_depressed |
+        state->modifiers_latched | state->modifiers_locked;
+    int shift_down = (state->modifiers_depressed |
+                      state->modifiers_latched) & 1U;
+    if (state->ime.engine != OS_DESKTOP_IME_ENGINE_NONE) {
+        /* Ctrl+Space is the standard native/English mode toggle and
+         * Shift+Space toggles full-width punctuation.  They are intercepted
+         * before the modified-chord filter. */
+        if (key == 57U && (modifiers & 4U)) {
+            state->dead_code = 0;
+            os_desktop_ime_toggle_english(&state->ime);
+            printf("Input method mode: %s\n",
+                   state->ime.english_mode ? "English" : "Native");
+            fflush(stdout);
+            input_method_ime_publish(state);
+            return;
+        }
+        if (key == 57U && shift_down) {
+            state->dead_code = 0;
+            int full = os_desktop_ime_toggle_fullwidth(&state->ime);
+            printf("Input method width: %s\n", full ? "full" : "half");
+            fflush(stdout);
+            input_method_ime_publish(state);
+            return;
+        }
+        if (state->ime.engine == OS_DESKTOP_IME_ENGINE_ZHUYIN &&
+            shift_down && key >= 2U && key <= 10U &&
+            state->ime.candidate_count) {
+            if (os_desktop_ime_select_digit(&state->ime, key - 1U)) {
+                printf("Input method candidate digit: %u\n", key - 1U);
+                fflush(stdout);
+                input_method_ime_publish(state);
+                input_method_ime_save_userdict(state);
+                return;
+            }
+        }
+    }
     /* System-wide shortcuts are handled by the compositor before this grab.
      * Keep modified key chords out of text insertion. */
-    if ((state->modifiers_depressed | state->modifiers_latched |
-         state->modifiers_locked) & (4U | 8U | 64U)) {
+    if (modifiers & (4U | 8U | 64U)) {
         input_method_cancel_compose(state, 1);
         return;
     }
-    if (state->ime.engine != OS_DESKTOP_IME_ENGINE_NONE) {
+    if (state->ime.engine != OS_DESKTOP_IME_ENGINE_NONE &&
+        !state->ime.english_mode) {
         input_method_ime_key(state, key);
         return;
     }
-    if (state->language_layout <= OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK &&
-        key == 127U) {
+    if (state->dead_code && (key == 1U || key == 14U || key == 111U)) {
+        state->dead_code = 0;
+        input_method_send_preedit(state, "", 0, 0);
+        return;
+    }
+    if (key == 127U) {
         puts("Wayland input method Compose key received");
         fflush(stdout);
+        state->dead_code = 0;
         state->compose_stage = 1U;
         state->compose_first = '\0';
         input_method_send_preedit(state, "Compose", 7, 7);
@@ -772,7 +1232,16 @@ static void input_method_grab_key(
             input_method_cancel_compose(state, 1);
             return;
         }
-        char typed = input_method_ascii_key(state, key);
+        char typed;
+        if (state->language_layout <= OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK) {
+            typed = input_method_ascii_key(state, key);
+        } else {
+            uint32_t compose_cp = os_desktop_keyboard_char(
+                state->language_layout, key, input_method_shift_down(state),
+                input_method_caps_on(state), input_method_altgr_down(state));
+            typed = compose_cp >= 32U && compose_cp < 127U
+                ? (char)compose_cp : 0;
+        }
         if (!typed) {
             input_method_cancel_compose(state, 1);
             return;
@@ -844,6 +1313,7 @@ static void input_method_activate_event(
     state->active = 1;
     state->surrounding_valid = 0;
     state->compose_stage = 0;
+    state->dead_code = 0;
     puts("Wayland input method service activated");
     fflush(stdout);
     /* Keep the grab object across focus changes. The compositor forwards
@@ -867,6 +1337,7 @@ static void input_method_deactivate_event(
     state->active = 0;
     state->surrounding_valid = 0;
     state->compose_stage = 0;
+    state->dead_code = 0;
 }
 
 static void input_method_surrounding_text_event(
@@ -1007,6 +1478,7 @@ static void input_method_run_connection(void) {
         wl_display_roundtrip(state.display) < 0)
         goto cleanup;
 
+    input_method_ime_initialize_data(&state);
     (void)input_method_language_poll(&state);
     for (;;) {
         (void)input_method_language_poll(&state);
@@ -1029,7 +1501,10 @@ static void input_method_run_connection(void) {
     }
 
 cleanup:
+    input_method_ime_save_userdict(&state);
     input_method_popup_cleanup(&state);
+    os_ime_dictionary_unload(&state.dictionary);
+    os_ime_font_unload(&state.font);
     if (state.keyboard_grab)
         zwp_input_method_keyboard_grab_v2_release(state.keyboard_grab);
     if (state.input_method)

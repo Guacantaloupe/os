@@ -31,7 +31,7 @@
         "tar_sha256": "c1deb877948ed2fc6245ed022871e965c75111387ca7a379006008d5386e8255",
         "tar_size_bytes": 364382913
       },
-      "pin_note": "The update API reports productVersion 1.151.1 and commit 5333c1dd678257d8b3d71cbd683e0923ad2d3d0d; the same release's official tar.gz is 364,382,913 bytes with SHA-256 c1deb877948ed2fc6245ed022871e965c75111387ca7a379006008d5386e8255. The .deb is pinned here because the three apps then share one Debian-package staging form."
+      "pin_note": "The update API reports productVersion 1.151.1 and commit 5333c1dd678257d8b3d71cbd683e0923ad2d3d0d; the same release's official tar.gz is 364,382,913 bytes with SHA-256 c1deb877948ed2fc6245ed022871e965c75111387ca7a379006008d5386e8255. The .deb is pinned here for package-index metadata; the 2026-12-31 VS Code integration image actually stages the official tar.gz tree, because the OS has no dpkg/rpm and the tar avoids maintainer scripts."
     },
     {
       "id": "chrome",

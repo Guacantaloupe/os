@@ -112,6 +112,22 @@ enum {
      * same persisted desktop profile. */
     OS_DESKTOP_OP_GET_INPUT_LANGUAGE = 70,
     OS_DESKTOP_OP_SET_INPUT_LANGUAGE = 71,
+    /* Single local account (user_account.h) and session power actions.
+     * Restricted to the trusted Settings process. GET_ACCOUNT_STATE returns
+     * data[1] = OS_USER_ACCOUNT_FLAG_* | (persistent << 16) and data[2] =
+     * session_lock_seconds. SET_ACCOUNT_AUTOLOGIN takes data[1] = 0 or 1.
+     * REQUEST_POWER takes data[1] = OS_DESKTOP_POWER_*. */
+    OS_DESKTOP_OP_GET_ACCOUNT_STATE = 72,
+    OS_DESKTOP_OP_SET_ACCOUNT_AUTOLOGIN = 73,
+    OS_DESKTOP_OP_REQUEST_POWER = 74,
+    /* Settings-only input-method options (desktop_ime_preferences.h).
+     * GET returns data[1] = page_size | (flags << 8) and data[2] = user
+     * dictionary entry count. SET takes the same packed value in data[1].
+     * CLEAR_IME_USER_DICTIONARY increments the clear generation and removes
+     * the learned read-only user dictionary. */
+    OS_DESKTOP_OP_GET_IME_PREFERENCES = 75,
+    OS_DESKTOP_OP_SET_IME_PREFERENCES = 76,
+    OS_DESKTOP_OP_CLEAR_IME_USER_DICTIONARY = 77,
 };
 
 enum {
@@ -127,6 +143,16 @@ enum {
     OS_DESKTOP_SESSION_LOCK_TEMPORARY = 1,
     OS_DESKTOP_SESSION_LOCK_PERSISTENT = 2,
     OS_DESKTOP_SESSION_LOCK_STORAGE_ERROR = 3,
+};
+
+/* OS_DESKTOP_OP_REQUEST_POWER actions.  Sign out returns to the only local
+ * account's sign-in screen and locks the session; applications keep running
+ * and are reachable again after sign-in.  Restart and power off are real
+ * platform actions performed after the reply is sent. */
+enum {
+    OS_DESKTOP_POWER_SIGN_OUT = 0,
+    OS_DESKTOP_POWER_RESTART = 1,
+    OS_DESKTOP_POWER_OFF = 2,
 };
 
 #define OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE 12U

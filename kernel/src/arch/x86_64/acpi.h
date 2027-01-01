@@ -25,6 +25,11 @@ void acpica_osl_set_sci_interrupt(uint32_t interrupt_number);
 uint32_t acpica_init(void);
 int acpica_is_loaded(void);
 
+/* Firmware sleep/reset primitives used by the power service.  Sleep type
+ * values come from _Sx via ACPICA; reset uses the FADT reset register. */
+int acpi_get_sleep_type(uint8_t state, uint32_t *type_a, uint32_t *type_b);
+int acpi_reset_system(void);
+
 /* Translate an ISA IRQ line to its GSI and IOAPIC electrical mode using MADT
  * interrupt source overrides. Flags use IOAPIC_ROUTE_* from apic.h. */
 int acpi_irq_route(uint32_t irq, uint32_t *gsi, uint8_t *route_flags);
