@@ -1,9 +1,13 @@
 # VS Code 1.151.1 host staging and validation (2026-12-31)
 
-Status: host-only. No QEMU was started and no OS-side Chrome/VS Code result is
-claimed. This record covers the three supplied packages, the independent
-`/data` image, the static launchers/kernel/StageOnly ESPs and the host tests of
-the actual version and GUI launchers.
+Status: host-only record from before the OS QEMU gate. The image was later
+rebuilt to fix the GPT/ext4 size mismatch and the kernel/launchers changed; the
+current OS version PASS and exact artifacts are in
+[20261231-vscode-os-version-gate.md](20261231-vscode-os-version-gate.md). This
+record covers the three supplied packages, the first independent `/data` image,
+the static launchers/kernel/StageOnly ESPs and the host tests of the actual
+version and GUI launchers. The image/kernel/launcher hashes below are the
+earlier build, not the current OS gate artifacts.
 
 ## Supplied packages
 

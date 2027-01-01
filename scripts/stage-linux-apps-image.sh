@@ -63,7 +63,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ "$(id -u)" = 0 ] || die "must run as root in the WSL host"
-for tool in python3 mke2fs losetup mount umount debugfs sha256sum dpkg-query \
+for tool in python3 mke2fs dumpe2fs losetup mount umount debugfs sha256sum dpkg-query \
             dpkg apt-cache ldconfig ldd readlink find cp tar sync awk sed grep \
             printf mkdir chmod; do
     command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
@@ -111,12 +111,20 @@ fi
 note "creating empty GPT image ($SIZE_MIB MiB partition)"
 python3 "$REPO/scripts/make-empty-os-data-gpt-image.py" \
     --output "$IMAGE" --partition-mib "$SIZE_MIB"
-LOOP=$(losetup -f --show -o 1048576 "$IMAGE")
+PARTITION_BYTES=$((SIZE_MIB * 1024 * 1024))
+# --sizelimit is essential: without it the loop device extends over the
+# backup GPT, mke2fs creates one extra 1 KiB block beyond the GPT partition,
+# and lwext4's post-recovery free-block scan walks past the partition.
+LOOP=$(losetup -f --show -o 1048576 --sizelimit "$PARTITION_BYTES" "$IMAGE")
 # Match the filesystem features of the known-good 4 GiB OS data images:
 # has_journal dir_index filetype extent sparse_super large_file.
 mke2fs -q -t ext4 -b 1024 -I 256 -N 262144 \
     -O ^metadata_csum,^64bit,^flex_bg,^huge_file,^dir_nlink,^extra_isize,^metadata_csum_seed,^orphan_file,^ext_attr,^resize_inode \
     -F "$LOOP"
+FS_BLOCKS=$(dumpe2fs -h "$LOOP" 2>/dev/null | \
+    awk -F: '/Block count:/{gsub(/ /,"",$2); print $2; exit}')
+[ "$FS_BLOCKS" = "$((SIZE_MIB * 1024))" ] || \
+    die "ext4 block count $FS_BLOCKS does not match the GPT partition ($((SIZE_MIB * 1024)) blocks)"
 MOUNT=$(mktemp -d /root/linux-apps-mount.XXXXXX)
 mount -t ext4 "$LOOP" "$MOUNT"
 note "mounted fresh image at $MOUNT"

@@ -245,6 +245,13 @@ int main(int argc, char **argv)
 
 #if defined(VSCODE_VERSION_ONLY)
     set_env("ELECTRON_RUN_AS_NODE", "1");
+    set_env("ELECTRON_ENABLE_LOGGING", "1");
+    set_env("ELECTRON_ENABLE_STACK_DUMPING", "1");
+    /* The OS has no io_uring_setup/enter. libuv can run its epoll fallback,
+     * but Node 24's bundled libuv still probes io_uring; make that explicit
+     * for the first OS gate. */
+    set_env("UV_USE_IO_URING", "0");
+    set_env("LD_PRELOAD", RUNTIME "/lib/libabortprobe.so");
     printf("linux-vscode: launching %s %s --version\n",
            VSCODE_EXE, VSCODE_CLI);
     fflush(stdout);
@@ -261,6 +268,8 @@ int main(int argc, char **argv)
             (char *)"--version",
             NULL,
         };
+        /* The OS boot process may leave stderr unconnected on serial. */
+        (void)dup2(STDOUT_FILENO, STDERR_FILENO);
         if (chdir(HOME_DIR) != 0) _exit(126);
         execv(VSCODE_EXE, args);
         printf("linux-vscode: exec failed: %s\n", strerror(errno));
@@ -294,6 +303,9 @@ int main(int argc, char **argv)
     return 5;
 #else
     {
+        /* The OS has no io_uring_setup/enter; use libuv's epoll fallback,
+         * matching the successful version-gate configuration. */
+        set_env("UV_USE_IO_URING", "0");
         int software = !env_flag("VSCODE_GPU");
         const char *open_file = getenv("VSCODE_OPEN_FILE");
         char *args[40];
@@ -347,6 +359,7 @@ int main(int argc, char **argv)
             return 3;
         }
         if (child == 0) {
+            (void)dup2(STDOUT_FILENO, STDERR_FILENO);
             if (chdir(HOME_DIR) != 0) {
                 printf("linux-vscode: chdir home failed: %s\n",
                        strerror(errno));

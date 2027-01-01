@@ -2,14 +2,14 @@
 
 ## Status
 
-**Host-staged; OS QEMU execution pending.** The official VS Code 1.151.1
+**OS version gate PASS; GUI gate pending.** The official VS Code 1.151.1
 VSCode-linux-x64 tree, an Ubuntu 24.04 DSO closure, Mesa/EGL/GBM, fonts, XKB,
 MIME, CA roots and licenses are staged in an independent OS `/data` image.
-Static x86-64 version and GUI launchers, current-source kernel and compositor,
-two StageOnly ESPs and a QMP wrapper are prepared. The version launcher passes
-on the host through the staged `/data` tree (not QEMU), and the GUI launcher
-reaches the guest-side VS Code window-log marker on the WSL host. **No VS Code
-OS QEMU run has been executed and no OS window/input result is claimed.**
+On 2026-12-31 the guest version launcher passed QMP: `1.151.1`, commit
+`5333c1dd...`, `x64`, exit status 0 and `linux-vscode: code-version PASS`.
+The GUI launcher/ESP were re-staged with the same fixed kernel but **the 3-hour
+GUI run has not been started**; no OS window/input/file-save result is
+claimed. See [OS version gate record](../evidence/vscode/20261231-vscode-os-version-gate.md).
 
 Priority: **VS Code is the first app in this integration round.** It is the
 smallest Chromium/Electron service surface (no audio, capture or network
@@ -69,26 +69,34 @@ written.
 ## Staged image and artifacts
 
 - Image: `/root/linux-apps-data-gpt.img` (WSL host), 2,685,420,032 bytes,
-  SHA-256 `ac62d75d9d5e59e2fe0a0809f77820a1d084409a8559ba77731d57aeaeaab4ae`.
-  It is 2.5 GiB (2560 MiB ext4 in a GPT OS-data partition), with 1.5 GiB used
-  and 908 MiB free. Ext4 features match the known-good images
-  (`has_journal dir_index filetype extent sparse_super large_file`, 1 KiB
-  blocks, 256-byte inodes). It is independent of the Krita/Blender/VLC image
-  and of the Windows installer volume.
+  SHA-256 `2a401164f1a1a60dfbd419a6f73bd486f7c57ed5ed166ae8cb76154468c1d38a`.
+  The image was rebuilt after the GPT/ext4 size fix; the last QEMU left the
+  ext4 in the normal `needs_recovery` state for the next lwext4 mount.
+  It is 2.5 GiB (2560 MiB ext4 in a GPT OS-data partition); the ext4
+  `Block count` is exactly 2,621,440 and matches the partition. Ext4 features
+  match the known-good images (`has_journal dir_index filetype extent
+  sparse_super large_file`, 1 KiB blocks, 256-byte inodes). It is independent
+  of the Krita/Blender/VLC image and of the Windows installer volume. It
+  contains the diagnostic `libabortprobe.so` described in the OS version gate
+  record; that library is not a runtime dependency of the GUI launcher.
 - Contents: `/data/vscode/app` 956 MiB (official archive tree; only the
   `chrome-sandbox` setuid bit was cleared),
   `/data/linux-runtime` 169 MiB, `/data/osu/app` 315 MiB (osu!lazer, see
   [osu-lazer.md](osu-lazer.md)), `/data/users/vscode` 17 KiB.
 - Launchers (static glibc x86-64 ET_EXEC, no PT_INTERP):
   - `build/vscode-launcher/vscode-version-launcher.elf` — SHA-256
-    `54d24cd476a4cbb9158894441be5732ebc247e1088ca2f4dbfa5ba773a809625`;
+    `73f80fce263d8763c7f1eab592fa6058c7a32b2a5e11aa8373f18b091739dfa9`;
     headless `ELECTRON_RUN_AS_NODE=1 code resources/app/out/cli.js --version`.
+    This is the instrumented build that passed the OS version gate; it adds
+    `LD_PRELOAD=.../libabortprobe.so`, Electron logging/stack dumping and
+    `UV_USE_IO_URING=0`.
   - `build/vscode-launcher/vscode-gui-launcher.elf` — SHA-256
-    `38efbb26558782fcd9bb45e01404f601d8f42cc9cfd5d2bcacbc1d55ea3790f5`;
-    Wayland GUI, software GPU by default.
-- Kernel: `build/vscode-kernel/kernel.elf`, built from current source at
-  2026-12-31 19:30, SHA-256
-  `43f22084316ea59360da842feecb84443d66dfe20e32666890489aed64a7579e`.
+    `aa3ab1bb5e62b705bac62c572d34dcbc66ab04372a1976ddf6c908bea451fb32`;
+    Wayland GUI, software GPU by default, `UV_USE_IO_URING=0`, no preload or
+    extra Electron logging.
+- Kernel: `build/vscode-kernel/kernel.elf`, built from current source with the
+  six version-gate fixes, SHA-256
+  `464fff83475a5745e9ea86da31497cb80c14fa9b0436b8c97eeb9e0ed01e5ea3`.
 - ESPs: `build/wayland-only-vscode-version-esp` and
   `build/wayland-only-vscode-gui-esp`; both include the current-source
   compositor/welcome/input-method build (`build/vscode-wayland-demo`), this
@@ -151,6 +159,38 @@ wrapper captures the actual screen.
   host, which has no `/dev/dri`) `drmGetDevices2()` failure. The OS has
   `/dev/dri/renderD128`, but Krita's real-GL path is currently black-dmabuf
   blocked, so GPU presentation is not assumed here.
+
+## OS QEMU version gate (PASS, 2026-12-31)
+
+The version ESP was booted once, with only the version ESP/QEMU at a time.
+The guest printed the three expected lines, exited 0 and emitted
+`linux-vscode: code-version PASS`; the QMP helper printed `VSCODE-QMP: version
+markers PASS` and `acceptance PASS`. QEMU was stopped via QMP after the PASS
+and the data image is retained. The 3-hour GUI run was **not** started.
+
+Reaching the gate required OS fixes beyond the original host-only staging:
+
+1. The staged image loop overlooked `--sizelimit`, so ext4 had 2,621,441
+   blocks while the GPT partition has 2,621,440; lwext4 journal recovery failed
+   and `/data` was absent. The stager now bounds the loop and asserts the
+   block count; the image was rebuilt.
+2. V8/cppgc's multi-GiB private anonymous `PROT_NONE` reservations (without
+   `MAP_NORESERVE`) were rejected by the 512 MiB non-lazy `mmap` cap; all such
+   reservations are now lazy until committed.
+3. Node's `uv_gettimeofday` needed the `gettimeofday` syscall; it is now
+   implemented for x86-64 and AArch64.
+4. Node's entropy initialization needed `/dev/urandom`; the synthetic `/dev`
+   mount now provides `/dev/urandom` and `/dev/random` backed by the kernel RNG.
+5. V8's `madvise(MADV_DONTNEED)` spans VMAs and untouched pages; the x86-64
+   handler now accepts multi-region/untouched ranges and advisory
+   `MADV_DONTFORK`/`MADV_DONTDUMP` values. AArch64 remains strict.
+6. libuv's `uv__async_io` reads an eventfd with a 1024-byte buffer; the eventfd
+   handler wrongly required exactly 8 bytes and returned `EINVAL`. Reads now
+   accept >= 8 bytes (writes still require exactly 8).
+
+Full failure/fix details, the serial log (918 lines), QMP transcript and the
+exact diagnostic additions are in
+[the OS version gate record](../evidence/vscode/20261231-vscode-os-version-gate.md).
 
 ## Commands
 
@@ -227,15 +267,17 @@ mount. Omitting `--quit` leaves QEMU running for separate inspection.
 
 ## Open items
 
-1. **No OS QEMU run yet.** Version, window, menu/input, file save and close
-   markers are host-validated but not guest-verified. The lead owns the QEMU
-   queue; this round did not start QEMU.
+1. **GUI gate not run.** The version gate passed in the OS; window,
+   menu/input, file save and close markers are still host-validated only. The
+   lead owns the QEMU queue; the 3-hour GUI run was not started.
 2. **Kernel ABI gaps for Electron/Chromium.** The OS still lacks `inotify`,
    `/proc/self/fd`, `cmdline`/`environ`, seccomp/user namespaces, and the
-   normal `/dev/shm`/`/dev/urandom` nodes. VS Code file watching will need a
-   polling fallback; `--no-sandbox` is a security limitation, not normal-use
-   readiness. Large V8/PartitionAlloc reservations and thread/multi-process
-   scaling still need the OS run.
+   normal `/dev/shm` node; `/dev/urandom` and `/dev/random` now exist. VS Code
+   file watching will need a polling fallback; `--no-sandbox` is a security
+   limitation, not normal-use readiness. `io_uring`/`rseq`/`setpriority` are
+   absent; the version gate passed with libuv's eventfd/epoll fallback. Large
+   V8/PartitionAlloc reservations now work in the version gate, but the full
+   GUI event loop and multi-process scaling remain unverified.
 3. **No real Linux network/TLS path.** The app image carries a CA bundle for
    future use, but the OS has no `/etc/resolv.conf`, hosts or nsswitch, no CA
    integration, and no verified Linux network grant. Updates, marketplace,
@@ -254,11 +296,14 @@ mount. Omitting `--quit` leaves QEMU running for separate inspection.
    x86-64. The tar/AppImage packages are architecture-specific.
 7. **TCG is the dominant time cost.** Krita's headless probe took about 11
    minutes and its software SHM GUI first appeared after roughly 92 minutes.
-   VS Code has not been timed on the OS. Use WHPX/KVM if the queue allows it
-   and expect long QMP waits under TCG.
+   The VS Code version gate passed under TCG; an exact timing was not recorded.
+   The GUI has not been timed. Use WHPX/KVM if the queue allows it and expect
+   long QMP waits under TCG.
 
 ## References
 
+- [OS version gate record](../evidence/vscode/20261231-vscode-os-version-gate.md)
+- [OS version serial log](../evidence/vscode/20261231-vscode-os-version-gate.log)
 - [VS Code host staging/validation record](../evidence/vscode/20261231-vscode-host-stage.md)
 - [Runtime package/file lock](../evidence/vscode/20261231-linux-apps-runtime-lock.txt)
 - [Version launcher host log](../evidence/vscode/20261231-vscode-launcher-version-host.log)

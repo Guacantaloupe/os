@@ -2,7 +2,8 @@
 
 > Status: **this file is the 2026-12-29 package/capability audit; the 2026-12-31
 > follow-up staged VS Code and osu!lazer in an independent data image and is
-> tracked in [vscode.md](vscode.md) and [osu-lazer.md](osu-lazer.md).** The
+> tracked in [vscode.md](vscode.md) and [osu-lazer.md](osu-lazer.md); the
+> 2026-12-31 OS version gate also passed for VS Code (GUI still pending).** The
 > "nothing is staged" statements below describe the audit date only. No Chrome
 > or OBS package has been staged or run, and no Chrome/OBS result is claimed.
 >

@@ -1,0 +1,6 @@
+VSCODE-QMP: mode=version serial=build/qemu-wsl-vscode-version.log qmp=/tmp/os-vscode-version-qmp.sock
+VSCODE-QMP: version markers PASS
+VSCODE-QMP: 1.151.1
+VSCODE-QMP: 5333c1dd678257d8b3d71cbd683e0923ad2d3d0d
+VSCODE-QMP: x64
+VSCODE-QMP: acceptance PASS

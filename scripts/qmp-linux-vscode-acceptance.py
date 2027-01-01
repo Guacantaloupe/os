@@ -37,7 +37,9 @@ USER_AGENT = "os-vscode-qmp-acceptance/1"
 def read_text(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
+    except OSError:
+        # The serial log lives on the Windows 9p mount while QEMU appends to
+        # it; a transient EIO/ENODATA here is not an acceptance result.
         return ""
 
 

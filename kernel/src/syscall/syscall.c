@@ -1435,7 +1435,12 @@ static int64_t linux_eventfd_io(thread_t *thread, uint64_t fd,
     }
 
     int64_t validation_error = 0;
-    if (length != sizeof(uint64_t)) validation_error = -LINUX_EINVAL;
+    /* Linux eventfd/timerfd reads accept a buffer of at least 8 bytes and
+     * return 8; libuv's uv__async_io reads an eventfd with a 1024-byte
+     * buffer. Writes still require exactly 8 bytes. */
+    if ((is_write && length != sizeof(uint64_t)) ||
+        (!is_write && length < sizeof(uint64_t)))
+        validation_error = -LINUX_EINVAL;
     else if (!user_buffer ||
              !user_range(thread, user_buffer, sizeof(uint64_t),
                          is_write ? 0 : 1))
@@ -9354,6 +9359,25 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         }
         return copy_to_user(t, a2, &value, sizeof(value)) == 0
                    ? 0 : (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+    }
+    case LINUX_AARCH64_SYS_GETTIMEOFDAY: {
+        kernel_timespec64_t realtime;
+        struct {
+            int64_t tv_sec;
+            int64_t tv_usec;
+        } value;
+        if (kernel_clock_get_realtime(apic_ticks(), &realtime) != 0)
+            return (uint64_t)(int64_t)-LINUX_A64_EIO;
+        value.tv_sec = realtime.tv_sec;
+        value.tv_usec = realtime.tv_nsec / 1000;
+        if (a1 && copy_to_user(t, a1, &value, sizeof(value)) != 0)
+            return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+        if (a2) {
+            const uint32_t timezone[2] = {0, 0};
+            if (copy_to_user(t, a2, timezone, sizeof(timezone)) != 0)
+                return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+        }
+        return 0;
     }
     case LINUX_AARCH64_SYS_GETRANDOM: {
         if (a3 & ~(1ULL | 2ULL | 4ULL))
@@ -18182,68 +18206,52 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         return linux_msync_shared(t, a1, end);
     }
     case LINUX_X86_64_SYS_MADVISE: {
-        /* NORMAL/RANDOM/SEQUENTIAL/WILLNEED are advisory policy hints. The
-         * kernel currently has no readahead or page-reclaim policy, so it may
-         * ignore them after validating the range against this address space. */
+        /* Advisory policy hints (NORMAL/RANDOM/SEQUENTIAL/WILLNEED), fork/dump
+         * hints (DONTFORK/DONTDUMP/DODUMP) and KSM hints have no policy in this
+         * kernel; accept them after basic range validation. */
+        switch (a3) {
+        case 0: case 1: case 2: case 3: case 4: case 8: case 9:
+        case 10: case 11: case 12: case 13: case 14: case 15: case 16: case 17:
+            break;
+        default:
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        }
         if (!a2 || (a1 & (PAGE_SIZE - 1)) ||
-            a2 > UINT64_MAX - (PAGE_SIZE - 1) ||
-            a3 > LINUX_X86_64_MADV_DONTNEED)
+            a2 > UINT64_MAX - (PAGE_SIZE - 1))
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         uint64_t bytes = (a2 + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
         if (a1 > UINT64_MAX - bytes)
             return (uint64_t)(int64_t)-LINUX_EINVAL;
-        if (a3 != LINUX_X86_64_MADV_DONTNEED) {
-            if (!user_range(t, a1, bytes, 0))
-                return (uint64_t)(int64_t)-LINUX_ENOMEM;
+        if (a3 != LINUX_X86_64_MADV_DONTNEED)
             return 0;
-        }
 
         thread_linux_process_t *process = t->linux_process;
-        if (linux_mmap_busy_begin(process) != 0)
+        if (!process || linux_mmap_busy_begin(process) != 0)
             return (uint64_t)(int64_t)-LINUX_EAGAIN;
-#define X86_MADVISE_RETURN(value) do { \
-            linux_mmap_busy_clear(process); \
-            return (value); \
-        } while (0)
 
         uint64_t end = a1 + bytes;
-        thread_linux_mmap_region_t *region = 0;
+        /* Linux MADV_DONTNEED succeeds on ranges that span several VMAs and
+         * on untouched/PROT_NONE pages. V8 calls it with 512 MiB ranges and
+         * expects success even when most pages have no frames. Walk every
+         * overlapping region, skip pages without owned frames, and zero the
+         * pages that do have them. Shared pages are preserved because one
+         * page-table view is shared by CLONE_VM threads. */
         for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
-            thread_linux_mmap_region_t *candidate =
-                &t->linux_process->mmaps[i];
-            if (!candidate->pages) continue;
-            uint64_t region_end = candidate->address +
-                                  candidate->pages * PAGE_SIZE;
-            if (a1 >= candidate->address && end <= region_end) {
-                region = candidate;
-                break;
+            thread_linux_mmap_region_t *region = &process->mmaps[i];
+            if (!region->pages) continue;
+            uint64_t region_start = region->address;
+            uint64_t region_end = region_start + region->pages * PAGE_SIZE;
+            uint64_t start = a1 > region_start ? a1 : region_start;
+            uint64_t stop = end < region_end ? end : region_end;
+            if (start >= stop) continue;
+            if (!(region->flags & THREAD_LINUX_MMAP_ANONYMOUS)) continue;
+            if (region->flags & THREAD_LINUX_MMAP_SHARED) continue;
+            for (uint64_t page = start; page < stop; page += PAGE_SIZE) {
+                uint64_t phys = 0;
+                if (vmm_user_owned_phys(t->pml4, page, 0, &phys) == 0)
+                    memset((void *)pmm_phys_to_virt(phys), 0, PAGE_SIZE);
             }
         }
-        if (!region)
-            X86_MADVISE_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
-        if (!(region->flags & THREAD_LINUX_MMAP_ANONYMOUS))
-            X86_MADVISE_RETURN((uint64_t)(int64_t)-LINUX_ENOSYS);
-        /* With one shared page-table view for CLONE_VM threads, discarding a
-         * shared page cannot be modeled per caller. Preserve the shared bytes
-         * instead of incorrectly zeroing them for every thread. */
-        if (region->flags & THREAD_LINUX_MMAP_SHARED)
-            X86_MADVISE_RETURN(0);
-
-        /* Validate the complete range before changing any page, then clear
-         * the owned frames through the kernel direct map. The mmap lease
-         * prevents sibling threads from removing or replacing these pages. */
-        for (uint64_t page = a1; page < end; page += PAGE_SIZE) {
-            uint64_t phys = 0;
-            if (vmm_user_owned_phys(t->pml4, page, 0, &phys) != 0)
-                X86_MADVISE_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
-        }
-        for (uint64_t page = a1; page < end; page += PAGE_SIZE) {
-            uint64_t phys = 0;
-            if (vmm_user_owned_phys(t->pml4, page, 0, &phys) != 0)
-                kpanic("linux madvise: validated page lost its backing");
-            memset((void *)pmm_phys_to_virt(phys), 0, PAGE_SIZE);
-        }
-#undef X86_MADVISE_RETURN
         linux_mmap_busy_clear(process);
         return 0;
     }
@@ -18264,12 +18272,15 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         int anonymous = (a4 & LINUX_X86_64_MAP_ANONYMOUS) != 0;
         int private_anonymous = anonymous &&
             sharing_flags == LINUX_X86_64_MAP_PRIVATE;
-        /* Wine's preloader reserves huge Windows ranges with PROT_NONE,
-         * MAP_NORESERVE and MAP_FIXED. They commit subranges later with
-         * MAP_FIXED or mprotect; until then do not charge frames or build
-         * page tables for them. */
-        int lazy_mapping = private_anonymous && a3 == 0 &&
-            (a4 & LINUX_X86_64_MAP_NORESERVE) != 0;
+        /* Linux does not provision private anonymous PROT_NONE mappings.
+         * Wine's preloader reserves huge Windows ranges with MAP_NORESERVE,
+         * and V8/Chromium reserve multi-GiB pointer-compression, cppgc and
+         * sandbox address space with PROT_NONE but without MAP_NORESERVE.
+         * Both commit only subranges later with MAP_FIXED or mprotect; until
+         * then do not charge frames or build page tables. Rejecting the
+         * larger no-NORESERVE reservations makes Node/V8 abort in
+         * CagedHeap initialization despite having no committed memory. */
+        int lazy_mapping = private_anonymous && a3 == 0;
         if (!a2 ||
             (!lazy_mapping && a2 > LINUX_MMAP_MAX_PAGES * PAGE_SIZE) ||
             a2 > UINT64_MAX - (PAGE_SIZE - 1) ||
@@ -19713,6 +19724,25 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         };
         return copy_to_user(t, a2, &resolution, sizeof(resolution)) == 0
                    ? 0 : (uint64_t)(int64_t)-LINUX_EFAULT;
+    }
+    case LINUX_X86_64_SYS_GETTIMEOFDAY: {
+        kernel_timespec64_t realtime;
+        struct {
+            int64_t tv_sec;
+            int64_t tv_usec;
+        } value;
+        if (kernel_clock_get_realtime(apic_ticks(), &realtime) != 0)
+            return (uint64_t)(int64_t)-LINUX_EIO;
+        value.tv_sec = realtime.tv_sec;
+        value.tv_usec = realtime.tv_nsec / 1000;
+        if (a1 && copy_to_user(t, a1, &value, sizeof(value)) != 0)
+            return (uint64_t)(int64_t)-LINUX_EFAULT;
+        if (a2) {
+            const uint32_t timezone[2] = {0, 0};
+            if (copy_to_user(t, a2, timezone, sizeof(timezone)) != 0)
+                return (uint64_t)(int64_t)-LINUX_EFAULT;
+        }
+        return 0;
     }
     case LINUX_X86_64_SYS_EXIT: {
         int wait_status = linux_wait_exit_status(a1);
