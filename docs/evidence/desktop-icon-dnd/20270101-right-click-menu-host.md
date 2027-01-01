@@ -61,7 +61,7 @@ paths keep working.
 - `scripts/test-desktop-file-drag-host.ps1` — added Cut/Copy/Rename/
   Properties/New File pending-action validation coverage.
 - `scripts/verify-gates.ps1 -Gate host-desktop` — 16 steps PASS; summary
-  `build/validation/host-desktop/20270101-003653/summary.json`.
+  `build/validation/host-desktop/20270101-014550/summary.json`.
   `desktop-context-menu` is registered in `config/validation-gates.json`.
 
 ## Builds
@@ -92,32 +92,63 @@ Screenshots are written beside the serial log as
 `*.file-item-menu.ppm`, `*.file-empty-menu.ppm`, `*.file-sidebar-menu.ppm`
 and `*.dock-window-menu.ppm`.
 
-The QMP run was not started in this pass because the single QEMU slot was in
-use by the Windows app-install smoke.  The menu checks use the same disk after
-the drag phase; there is no fake action in the menu: every enabled entry maps
-to the real compositor/File Manager path described above.
+The QMP menu checks use the same disk after the drag phase; there is no fake
+action in the menu: every enabled entry maps to the real compositor/File
+Manager path described above.
 
 `scripts/test-desktop-file-dnd-qemu.ps1 -StageOnly -KernelImage
 build/desktop-icons-dnd-kernel-x86/kernel.elf -DesktopBuild
 build/desktop-icons-dnd-x86_64` staged all four phases with the new checks:
 run `20270101-003543-254`, fresh disk
 `build/desktop-file-dnd-qemu/20270101-003543-254/data-gpt.img`, state file
-`.../desktop-free-state.txt`.  No QEMU was started.
+`.../desktop-free-state.txt`.
 
-## Prior QMP run status from this task
+## QMP results (2027-01-01, final PASS)
 
-The 2026-12-31 23:51 QMP run passed `DesktopIconFreeTest` and
-`DesktopIconFreeResumeTest`, and the 2027-01-01 00:20 rerun again passed both
-free-position phases.  In the 00:20 run the File Manager selected the correct
-third card (`notes.txt`), started the drag and logged a real
-`text/uri-list` source, but the desktop drop did not receive the gesture:
-the QMP relative pointer batch lagged behind the File Manager's drag repaint
-and the drop landed at local `802,52` still inside the File Manager window.
-That run therefore does not prove the desktop URI-list read succeeded.  The
-QMP drag now uses 40-pixel steps with a 180 ms gap and a 900 ms settle
-(plus 500 ms before release), and the desktop drop target is the empty strip
-just above the File Manager window at the same x as the notes card.  The
-four-phase run still needs a free QEMU slot.
+Three four-phase runs plus one resume-only screenshot pass were made while the
+single QEMU slot was free.
+
+- **Run `20270101-012749-109` (initial rerun)**: both free-position phases
+  passed. `DesktopFileDndTest` again selected `notes.txt` and reached the
+  desktop at pointer `1022,100`, but the URI-list read failed with
+  `revents=0x11 errno=22`. The root cause was found in the kernel read path:
+  the compositor asked to read 794 KB from the pipe while the x86-64 read
+  syscall rejects socket/file reads larger than `LINUX_FILE_IO_MAX` (65536)
+  with `EINVAL`. The compositor now drains the URI-list pipe in bounded
+  65536-byte chunks.
+- **Run `20270101-013319-928`**: free phases and `DesktopFileDndTest` **PASS**.
+  The log shows the real path: `Desktop file drop: pointer=1022,100`,
+  `source data bytes=28`, `moved /data/home/notes.txt ->
+  /data/home/Desktop/notes.txt`, then desktop outbox.txt into Archive with
+  `transfer paste PASS`. The resume phase passed the File Manager item/empty
+  menu and Refresh markers, but the sidebar click missed because the QMP's
+  tracked relative pointer had drifted during the File Manager refreshes.
+  The QMP now calls `Send-QmpPointerHome` before each menu click and moves in
+  40-pixel steps with a settle. This run already proves the File Manager ->
+  desktop URI-list read and move.
+- **Run `20270101-013923-917` (final)**: all four phases **PASS**:
+  - `DesktopIconFreeTest`: Settings slot 3 dragged to `1164,264`.
+  - `DesktopIconFreeResumeTest`: restored position and context menu opened.
+  - `DesktopFileDndTest`: notes.txt moved to Desktop, then outbox.txt into
+    Archive with a real transfer.
+  - `DesktopFileDndResumeTest`: desktop background/icon menus, File Manager
+    item/empty/sidebar menus, Refresh actions, Dock window menu and Activate
+    window all executed. Runner final line:
+    `Desktop free-position persistence, desktop <-> File Manager drag move and
+    right-click menu checks PASS.`
+  - Artifacts: `build/desktop-file-dnd-qemu/20270101-013923-917`; serial logs
+    `build/qemu-x86-wayland-file-manager-desktop-file-dnd-20270101-013923-917-*.log`.
+- **Screenshot verification pass**: `run-wayland-qemu.ps1` was rerun for
+  `-DesktopFileDndResumeTest` against the same disk with a 600 ms settle
+  before each menu screenshot (the first run captured the File Manager/Dock
+  menu frames before they painted). The resume/menu phase **PASS** and the
+  rendered menus are visible in
+  `build/qemu-x86-wayland-file-manager-desktop-menu-shots.log.*.ppm` (PNG
+  copies beside them). This pass also re-verified sidebar and Dock actions.
+  The QMP script now contains the 600 ms settle used for those screenshots.
+
+Screenshots for the DnD itself: `*.dnd-fm-to-desktop.ppm` and
+`*.dnd-desktop-to-fm.ppm` beside the final serial logs.
 
 ## Remaining limits
 

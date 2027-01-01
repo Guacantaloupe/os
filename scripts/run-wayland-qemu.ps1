@@ -1368,12 +1368,15 @@ function Send-QmpDockClick([int]$port, [int]$pointerX, [int]$pointerY,
 }
 function Send-QmpCoordinateClick([int]$port, [int]$pointerX, [int]$pointerY,
                                  [int]$targetX, [int]$targetY,
-                                 [string]$name, [string]$button = 'left') {
+                                 [string]$name, [string]$button = 'left',
+                                 [int]$stepSize = 100, [int]$sleepMs = 100,
+                                 [int]$settleMs = 300) {
+    if ($stepSize -le 0) { $stepSize = 100 }
     $deltaX = $targetX - $pointerX
     $deltaY = $targetY - $pointerY
     while ($deltaX -ne 0 -or $deltaY -ne 0) {
-        $stepX = [Math]::Max(-100, [Math]::Min(100, $deltaX))
-        $stepY = [Math]::Max(-100, [Math]::Min(100, $deltaY))
+        $stepX = [Math]::Max(-$stepSize, [Math]::Min($stepSize, $deltaX))
+        $stepY = [Math]::Max(-$stepSize, [Math]::Min($stepSize, $deltaY))
         $events = @()
         if ($stepX -ne 0) {
             $events += @{ type = 'rel'; data = @{ axis = 'x'; value = $stepX } }
@@ -1384,10 +1387,10 @@ function Send-QmpCoordinateClick([int]$port, [int]$pointerX, [int]$pointerY,
         Send-QmpEvents $port $events "$name-motion-$([Guid]::NewGuid().ToString('N'))"
         $deltaX -= $stepX
         $deltaY -= $stepY
-        Start-Sleep -Milliseconds 100
+        Start-Sleep -Milliseconds $sleepMs
     }
-    # Allow the compositor to process the last motion before the button press.
-    Start-Sleep -Milliseconds 300
+    # Allow the compositor/client to process the last motion before pressing.
+    Start-Sleep -Milliseconds $settleMs
     Send-QmpEvents $port @(
         @{ type = 'btn'; data = @{ down = $true; button = $button } }
     ) "$name-down"
@@ -4506,15 +4509,19 @@ function Test-QmpDesktopFileDnd([int]$port, [string]$path, [string]$phase) {
     $settingsSlot = [int]$parts[0]
     $savedX = [int]$parts[1]
     $savedY = [int]$parts[2]
+    Send-QmpPointerHome $port $sw $sh 'dnd-resume-desktop-background-menu-home'
     Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
-        700 700 'dnd-resume-desktop-background-menu' 'right'
+        700 700 'dnd-resume-desktop-background-menu' 'right' -StepSize 40 -SleepMs 120 -SettleMs 600
     Wait-SessionLockMarker $path 'Desktop context opened icon=0' 1
+    Start-Sleep -Milliseconds 600
     Save-QemuDisplaySnapshot -Port $port -Path "$path.desktop-background-menu.ppm"
     Send-QmpKeyTap $port 'esc' 'dnd-resume-desktop-background-menu-close'
     Start-Sleep -Milliseconds 300
+    Send-QmpPointerHome $port $sw $sh 'dnd-resume-desktop-icon-menu-home'
     Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
-        ($savedX + 40) ($savedY + 44) 'dnd-resume-desktop-icon-menu' 'right'
+        ($savedX + 40) ($savedY + 44) 'dnd-resume-desktop-icon-menu' 'right' -StepSize 40 -SleepMs 120 -SettleMs 600
     Wait-SessionLockMarker $path ("Desktop context opened icon=" + ($settingsSlot + 1)) 1
+    Start-Sleep -Milliseconds 600
     Save-QemuDisplaySnapshot -Port $port -Path "$path.desktop-icon-menu.ppm"
     Send-QmpKeyTap $port 'esc' 'dnd-resume-desktop-icon-menu-close'
     Start-Sleep -Milliseconds 300
@@ -4536,21 +4543,27 @@ function Test-QmpDesktopFileDnd([int]$port, [string]$path, [string]$phase) {
     Wait-SessionLockMarker $path 'File Manager modern first frame:' ($modernFirstBefore + 1)
     Wait-SessionLockRegex $path 'Desktop Session: auto-activated instance \d+ window \d+ \(File Manager\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' ($boundsBefore + 1)
     $bounds = Get-FileManagerWindowBounds $path
+    Send-QmpPointerHome $port $sw $sh 'dnd-resume-file-item-menu-home'
     Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
-        ($bounds.X + 355) ($bounds.Y + 232) 'dnd-resume-file-item-menu' 'right'
+        ($bounds.X + 355) ($bounds.Y + 232) 'dnd-resume-file-item-menu' 'right' -StepSize 40 -SleepMs 120 -SettleMs 600
     Wait-SessionLockMarker $path 'File Manager: context menu opened' 1
+    Start-Sleep -Milliseconds 600
     Save-QemuDisplaySnapshot -Port $port -Path "$path.file-item-menu.ppm"
     Send-QmpKeyTap $port 'r' 'dnd-resume-file-item-menu-refresh'
     Wait-SessionLockMarker $path 'File Manager: refreshed path=/data/home items=2' 1
+    Send-QmpPointerHome $port $sw $sh 'dnd-resume-file-empty-menu-home'
     Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
-        ($bounds.X + 800) ($bounds.Y + 500) 'dnd-resume-file-empty-menu' 'right'
+        ($bounds.X + 800) ($bounds.Y + 500) 'dnd-resume-file-empty-menu' 'right' -StepSize 40 -SleepMs 120 -SettleMs 600
     Wait-SessionLockMarker $path 'File Manager: context menu opened' 2
+    Start-Sleep -Milliseconds 600
     Save-QemuDisplaySnapshot -Port $port -Path "$path.file-empty-menu.ppm"
     Send-QmpKeyTap $port 'r' 'dnd-resume-file-empty-menu-refresh'
     Wait-SessionLockMarker $path 'File Manager: refreshed path=/data/home items=2' 2
+    Send-QmpPointerHome $port $sw $sh 'dnd-resume-file-sidebar-menu-home'
     Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
-        ($bounds.X + 76) ($bounds.Y + 125) 'dnd-resume-file-sidebar-menu' 'right'
+        ($bounds.X + 76) ($bounds.Y + 125) 'dnd-resume-file-sidebar-menu' 'right' -StepSize 40 -SleepMs 120 -SettleMs 600
     Wait-SessionLockMarker $path 'File Manager: sidebar context menu opened' 1
+    Start-Sleep -Milliseconds 600
     Save-QemuDisplaySnapshot -Port $port -Path "$path.file-sidebar-menu.ppm"
     Send-QmpKeyTap $port 'esc' 'dnd-resume-file-sidebar-menu-close'
     Wait-SessionLockMarker $path 'File Manager: context menu closed' 1
@@ -4565,9 +4578,11 @@ function Test-QmpDesktopFileDnd([int]$port, [string]$path, [string]$phase) {
     if ($dockLayout.Width -le 0) { throw 'Dock menu geometry unavailable.' }
     $dockX = $dockLayout.Start + [int][Math]::Truncate($dockLayout.Width / 2)
     $dockY = $sh - 24
+    Send-QmpPointerHome $port $sw $sh 'dnd-resume-dock-window-menu-home'
     Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
-        $dockX $dockY 'dnd-resume-dock-window-menu' 'right'
+        $dockX $dockY 'dnd-resume-dock-window-menu' 'right' -StepSize 40 -SleepMs 120 -SettleMs 600
     Wait-SessionLockRegex $path 'Dock context menu opened entry=6 window=\d+ count=1 pinned=1' 1
+    Start-Sleep -Milliseconds 600
     Save-QemuDisplaySnapshot -Port $port -Path "$path.dock-window-menu.ppm"
     Send-QmpKeyTap $port 'down' 'dnd-resume-dock-window-menu-down'
     Send-QmpKeyTap $port 'ret' 'dnd-resume-dock-window-menu-activate'

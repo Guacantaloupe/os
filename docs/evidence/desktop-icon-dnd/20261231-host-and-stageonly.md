@@ -136,8 +136,8 @@ removed from the QMP to keep the test to the minimal deterministic sequence
 (third card = notes, second card = Archive after refresh).
 
 Rebuilds after these fixes: x86-64 and AArch64 compositor/Welcome/input-method
-targets built successfully. The corrected four-phase QMP run awaits a free QEMU
-slot; old desktop icon/file QMP phases were not re-run in this second round.
+targets built successfully. The corrected four-phase QMP run followed in the
+next session; see the final-run sections below.
 
 ## QMP second run (2027-01-01, log 002050-214)
 
@@ -158,8 +158,32 @@ The QMP run with the corrected File Manager card coordinates produced:
   four-phase run needs a free QEMU slot to validate the URI-read and drop
   path.
 
-Right-click menu work and its host/QMP preparation are recorded separately in
-[Right-click menu closure](20270101-right-click-menu-host.md).
+## QMP final runs (2027-01-01)
+
+- `20270101-012749-109`: free phases PASS; `DesktopFileDndTest` reached the
+  desktop at pointer `1022,100` but the URI-list read still failed with
+  `revents=0x11 errno=22`. The read length exceeded the kernel read syscall's
+  `LINUX_FILE_IO_MAX` (65536) limit; the compositor now drains the pipe in
+  bounded 65536-byte chunks.
+- `20270101-013319-928`: free phases and `DesktopFileDndTest` **PASS**; the
+  log records `source data bytes=28`, `moved /data/home/notes.txt ->
+  /data/home/Desktop/notes.txt`, and the desktop outbox.txt -> Archive move.
+  The resume phase failed only at the new sidebar menu check because the QMP
+  relative pointer had drifted; `Send-QmpPointerHome` + slow steps now resync
+  before every menu click.
+- `20270101-013923-917` (final four-phase run): **all four phases PASS**,
+  including the new right-click menu checks (desktop background/icon, File
+  Manager item/empty/sidebar, Dock window + Activate). Runner message:
+  `Desktop free-position persistence, desktop <-> File Manager drag move and
+  right-click menu checks PASS.` Artifacts:
+  `build/desktop-file-dnd-qemu/20270101-013923-917`.
+- Resume/menu screenshot pass against the same disk:
+  `build/qemu-x86-wayland-file-manager-desktop-menu-shots.log` **PASS** with
+  visible menu frames (a 600 ms settle before each menu screenshot was added
+  after the first run captured the File Manager/Dock menus before paint).
+
+The detailed menu evidence, screenshots and the URI-read root-cause note are
+in [Right-click menu closure](20270101-right-click-menu-host.md).
 
 ## Remaining work / limits
 

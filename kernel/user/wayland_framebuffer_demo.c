@@ -26049,8 +26049,12 @@ static int desktop_read_source_data(compositor_state_t *state,
             if (!(input.revents & (POLLIN | POLLHUP | POLLERR))) continue;
             for (;;) {
                 if (used + 1U >= capacity) { failed = 1; break; }
-                ssize_t count = read(fds[0], buffer + used,
-                                     capacity - 1U - used);
+                /* Linux file/socket reads reject lengths above
+                 * LINUX_FILE_IO_MAX (65536) with EINVAL.  The URI-list buffer
+                 * is deliberately much larger, so drain it in bounded chunks. */
+                size_t chunk = capacity - 1U - used;
+                if (chunk > 65536U) chunk = 65536U;
+                ssize_t count = read(fds[0], buffer + used, chunk);
                 if (count > 0) { used += (size_t)count; continue; }
                 if (!count) { done = 1; break; }
                 if (errno == EINTR) continue;

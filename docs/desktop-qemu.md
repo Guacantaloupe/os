@@ -218,8 +218,9 @@ and right-click checks. The resume phase additionally opens the desktop
 empty-area and icon menus, File Manager item/empty/sidebar menus and the Dock
 window menu, saves screenshots, and exercises Refresh and Activate window
 through the real menu key path. The menu model is covered by
-`.\scripts\test-desktop-context-menu-host.ps1`. At the time of this note the
-four-phase QMP and right-click checks were still waiting for the single QEMU
-slot; an earlier drag run stopped inside the File Manager because the QMP
-relative pointer lagged during the client drag and its target is now a closer
-desktop strip above the window with slower pointer steps.
+`.\scripts\test-desktop-context-menu-host.ps1`. The final four-phase QMP run
+`20270101-013923-917` passed, including the new right-click checks; the
+File Manager -> desktop drop read the real URI list and moved notes.txt into
+Desktop, and outbox.txt moved into Archive. The menu screenshots were
+re-captured with a 600 ms settle and are available next to
+`build/qemu-x86-wayland-file-manager-desktop-menu-shots.log` (PPM and PNG).
