@@ -115,6 +115,23 @@ scripts/run-windows-winapps-qemu.sh \
 
 Expected `WINAPP_RUN PASS` for `C:\Program Files\7-Zip\7z.exe i`.
 
+## MSI run result (host log analysis)
+
+The lead's stopped MSI run `build/windows-winapps-qemu-20270101T010450Z/` was
+inspected host-side (no QEMU touched):
+
+- `msiexec` reached the MSI engine (`msi.dll` loaded), copied the package to
+  `C:\windows\Installer\4a8c.msi`, created shell-folder registry entries, and
+  spawned `explorer.exe /desktop` during installation.
+- No ShellLink `CoCreateInstance` retry PC was observed in this run.
+- Last sample (elapsed 390): `linux-fork` at `0x1000effa7` (the Wine raw-input
+  `enumerate_devices()` path); 14 samples, 68 `loaddll`, no `WINAPP_INSTALL`
+  marker after ~17 minutes.
+- Conclusion: this MSI attempt is also blocked, but the last evidence is
+  **raw-input/explorer/MSI service execution**, not the 7-Zip SFX ShellLink
+  COM loop. Do not keep waiting; record MSI as unusable under the current
+  Wine/raw-input state and prefer app-direct trees.
+
 ## Notes
 
 - Do not run the MSI profile with the old ESP; it will reject the Windows-path

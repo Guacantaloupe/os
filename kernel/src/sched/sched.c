@@ -1802,7 +1802,9 @@ void sched_debug_threads(void) {
         thread_t *t = threads[i];
         if (!t || t->state == THREAD_DEAD || !t->linux_process) continue;
         if (!sched_debug_path_contains(t->linux_process->exec_path,
-                                       "/data/krita/"))
+                                       "/data/krita/") &&
+            !sched_debug_path_contains(t->linux_process->exec_path,
+                                       "/data/vscode/"))
             continue;
         count++;
         if (count > SCHED_DEBUG_THREAD_LIMIT) continue;

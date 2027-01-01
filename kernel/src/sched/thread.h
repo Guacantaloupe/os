@@ -82,6 +82,10 @@ typedef struct thread_linux_socket {
     uint8_t local_closed;
     /* 0: socket, 1: read-only pipe endpoint, 2: write-only endpoint. */
     uint8_t local_pipe_end;
+    uint8_t local_shutdown_read;
+    uint8_t local_shutdown_write;
+    uint8_t local_passcred;
+    int32_t local_sender_pid;
     int32_t local_creator_pid;
     int32_t local_peer_pid;
     struct thread_linux_socket *local_peer;

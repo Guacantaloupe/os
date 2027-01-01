@@ -48,6 +48,7 @@
 #include "storage/lwext4_vfs.h"
 #include "storage/module_vfs.h"
 #include "storage/null_vfs.h"
+#include "storage/proc_vfs.h"
 #include "storage/sysfs_vfs.h"
 #include "storage/tmpfs_vfs.h"
 #include "storage/vfs.h"
@@ -2660,6 +2661,10 @@ void kmain(void) {
         kprintf("storage: sysfs mounted at /sys\n");
     else
         kprintf("storage: sysfs /sys mount failed\n");
+    if (proc_vfs_mount() == 0)
+        kprintf("storage: procfs directories mounted at /proc\n");
+    else
+        kprintf("storage: procfs /proc directory mount failed\n");
     const char *ext_image = 0;
     uint64_t ext_size = 0;
     int ext_module_found =

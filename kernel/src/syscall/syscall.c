@@ -154,7 +154,9 @@
 #define LINUX_UDMABUF_FLAGS_CLOEXEC 0x0001U
 #define LINUX_UDMABUF_RDEV ((uint64_t)((10U << 8) | 200U))
 #define LINUX_SOL_SOCKET 1
+#define LINUX_SO_PASSCRED 16
 #define LINUX_SCM_RIGHTS 1
+#define LINUX_SCM_CREDENTIALS 2
 #define LINUX_CMSG_HEADER_SIZE 16U
 #define LINUX_CMSG_ALIGNMENT 8U
 #define LINUX_SCM_MAX_FD THREAD_LINUX_FD_PASS_LIMIT
@@ -2062,6 +2064,8 @@ static int linux_memfd_fcntl_fd(thread_t *thread, uint64_t fd,
 /* The software exporter retains the source pages and applies the requested
  * offset. It supplies CPU coherent mappings; hardware DMA needs a device
  * attachment implementation. */
+static int linux_contains(const char *haystack, const char *needle);
+
 static int linux_device_ioctl(thread_t *thread, uint64_t fd, uint64_t request,
                               uint64_t argument) {
     if (!thread || !thread->linux_process || fd >= THREAD_LINUX_FD_LIMIT)
@@ -2076,6 +2080,9 @@ static int linux_device_ioctl(thread_t *thread, uint64_t fd, uint64_t request,
     spin_unlock_irqrestore(&process->lock, flags);
     if (!valid) return -LINUX_EBADF;
     if (!file) return -25; /* ENOTTY */
+    if (thread->linux_process &&
+        linux_contains(thread->linux_process->exec_path, "/data/vscode/"))
+        kprintf("linux-vscode: ioctl fd=%lu request=%lx\n", fd, request);
     flags = linux_vfs_lock_acquire();
     vfs_node_info_t info;
     int is_device = vfs_fstat(file, &info) == 0 && info.inode == 3 &&
@@ -2746,14 +2753,18 @@ static uint8_t linux_local_socket_ready_state_locked(
         if (peer_closed) state |= LINUX_LOCAL_READY_ERROR;
         return state;
     }
+    int peer_write_shutdown = !peer || peer->local_closed ||
+                              peer->local_shutdown_write;
     if (socket->local_used ||
         (socket->local_listening && socket->local_accept_head) ||
-        (!socket->local_listening && peer_closed))
+        (!socket->local_listening &&
+         (peer_write_shutdown || socket->local_shutdown_read)))
         state |= LINUX_LOCAL_READY_READ;
-    if (peer && !peer->local_closed &&
+    if (peer && !peer->local_closed && !peer->local_shutdown_read &&
+        !socket->local_shutdown_write &&
         peer->local_used < LINUX_LOCAL_SOCKET_BUFFER_SIZE)
         state |= LINUX_LOCAL_READY_WRITE;
-    if (!socket->local_listening && peer_closed)
+    if (!socket->local_listening && peer_write_shutdown)
         state |= LINUX_LOCAL_READY_HANGUP;
     return state;
 }
@@ -3121,7 +3132,9 @@ static int64_t linux_local_socket_read_flags(thread_linux_socket_t *socket,
             else linux_local_fd_batches_release(rights);
             return (int64_t)amount;
         }
-        int eof = !socket->local_peer || socket->local_peer->local_closed;
+        int eof = !socket->local_peer || socket->local_peer->local_closed ||
+                  socket->local_peer->local_shutdown_write ||
+                  socket->local_shutdown_read;
         int nonblocking = socket->local_nonblocking;
         spin_unlock_irqrestore(&linux_local_socket_lock, flags);
         if (eof) return 0;
@@ -3145,7 +3158,11 @@ static int64_t linux_local_socket_write_flags(thread_linux_socket_t *socket,
     while (sent < length) {
         uint64_t flags = spin_lock_irqsave(&linux_local_socket_lock);
         thread_linux_socket_t *peer = socket->local_peer;
-        if (!peer || peer->local_closed) {
+        if (peer)
+            peer->local_sender_pid =
+                linux_local_process_id(sched_current());
+        if (!peer || peer->local_closed || peer->local_shutdown_read ||
+            socket->local_shutdown_write) {
             spin_unlock_irqrestore(&linux_local_socket_lock, flags);
             return sent ? (int64_t)sent : -32; /* EPIPE */
         }
@@ -3213,12 +3230,16 @@ static short linux_local_socket_poll_ready(thread_linux_socket_t *socket,
     if ((requested & (POLLIN | POLLPRI)) &&
         (socket->local_used ||
          (socket->local_listening && socket->local_accept_head) ||
-         (!socket->local_listening && (!peer || peer->local_closed))))
+         (!socket->local_listening &&
+          (!peer || peer->local_closed || peer->local_shutdown_write ||
+           socket->local_shutdown_read))))
         ready |= requested & (POLLIN | POLLPRI);
     if ((requested & POLLOUT) && peer && !peer->local_closed &&
+        !peer->local_shutdown_read && !socket->local_shutdown_write &&
         peer->local_used < LINUX_LOCAL_SOCKET_BUFFER_SIZE)
         ready |= POLLOUT;
-    if (!socket->local_listening && (!peer || peer->local_closed))
+    if (!socket->local_listening &&
+        (!peer || peer->local_closed || peer->local_shutdown_write))
         ready |= POLLHUP;
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
     return ready;
@@ -3587,7 +3608,9 @@ static int64_t linux_local_socket_read_flags(thread_linux_socket_t *socket,
             else linux_local_fd_batches_release(rights);
             return (int64_t)amount;
         }
-        int eof = !socket->local_peer || socket->local_peer->local_closed;
+        int eof = !socket->local_peer || socket->local_peer->local_closed ||
+                  socket->local_peer->local_shutdown_write ||
+                  socket->local_shutdown_read;
         int nonblocking = socket->local_nonblocking;
         spin_unlock_irqrestore(&linux_local_socket_lock, flags);
         if (eof) return 0;
@@ -3677,12 +3700,16 @@ static short linux_local_socket_poll_ready(thread_linux_socket_t *socket,
     if ((requested & (POLLIN | POLLPRI)) &&
         (socket->local_used ||
          (socket->local_listening && socket->local_accept_head) ||
-         (!socket->local_listening && (!peer || peer->local_closed))))
+         (!socket->local_listening &&
+          (!peer || peer->local_closed || peer->local_shutdown_write ||
+           socket->local_shutdown_read))))
         ready |= requested & (POLLIN | POLLPRI);
     if ((requested & POLLOUT) && peer && !peer->local_closed &&
+        !peer->local_shutdown_read && !socket->local_shutdown_write &&
         peer->local_used < LINUX_LOCAL_SOCKET_BUFFER_SIZE)
         ready |= POLLOUT;
-    if (!socket->local_listening && (!peer || peer->local_closed))
+    if (!socket->local_listening &&
+        (!peer || peer->local_closed || peer->local_shutdown_write))
         ready |= POLLHUP;
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
     return ready;
@@ -3893,10 +3920,12 @@ static int64_t linux_local_socket_write_rights(
     for (;;) {
         uint64_t flags = spin_lock_irqsave(&linux_local_socket_lock);
         thread_linux_socket_t *peer = socket->local_peer;
-        if (!peer || peer->local_closed) {
+        if (!peer || peer->local_closed || peer->local_shutdown_read ||
+            socket->local_shutdown_write) {
             spin_unlock_irqrestore(&linux_local_socket_lock, flags);
             return -32;
         }
+        peer->local_sender_pid = linux_local_process_id(sched_current());
         uint32_t available = LINUX_LOCAL_SOCKET_BUFFER_SIZE - peer->local_used;
         size_t amount = length < available ? length : available;
         if (amount && peer->local_write_bytes <= UINT64_MAX - amount) {
@@ -15624,7 +15653,8 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
         uint64_t control_capacity = header.control_length;
         uint8_t control_out[LINUX_CMSG_ALIGN(
             LINUX_CMSG_HEADER_SIZE +
-            LINUX_SCM_MAX_FD * sizeof(int32_t))];
+            LINUX_SCM_MAX_FD * sizeof(int32_t)) +
+            LINUX_CMSG_ALIGN(LINUX_CMSG_HEADER_SIZE + 12U)];
         memset(control_out, 0, sizeof(control_out));
         uint32_t max_control_fds = 0;
         while (max_control_fds < LINUX_SCM_MAX_FD &&
@@ -15699,6 +15729,45 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                 kfree(buffer);
                 return (uint64_t)(int64_t)-LINUX_EFAULT;
             }
+        }
+        int credentials_added = 0;
+        if (socket->backend == LINUX_LOCAL_SOCKET_BACKEND &&
+            socket->local_passcred) {
+            uint32_t credential_length = LINUX_CMSG_HEADER_SIZE + 12U;
+            uint32_t credential_space = LINUX_CMSG_ALIGN(credential_length);
+            if (control_output_length + credential_space <= control_capacity) {
+                linux_cmsghdr_t credential_header = {
+                    .length = credential_length,
+                    .level = LINUX_SOL_SOCKET,
+                    .type = LINUX_SCM_CREDENTIALS,
+                };
+                int32_t sender_pid = socket->local_sender_pid > 0
+                    ? socket->local_sender_pid : socket->local_peer_pid;
+                struct {
+                    int32_t pid;
+                    uint32_t uid;
+                    uint32_t gid;
+                } credentials = { sender_pid, 0U, 0U };
+                memcpy(control_out + control_output_length,
+                       &credential_header, sizeof(credential_header));
+                memcpy(control_out + control_output_length +
+                       LINUX_CMSG_HEADER_SIZE, &credentials,
+                       sizeof(credentials));
+                control_output_length += credential_space;
+                credentials_added = 1;
+            } else {
+                control_truncated = 1;
+            }
+        }
+        if (credentials_added &&
+            copy_to_user(t, header.control, control_out,
+                         control_output_length) != 0) {
+            if (received_count)
+                linux_socket_rights_close_installed(
+                    t, received_fds, received_files, received_dirs,
+                    received_pipes, received_count);
+            kfree(buffer);
+            return (uint64_t)(int64_t)-LINUX_EFAULT;
         }
         header.control_length = control_output_length;
         header.flags = control_truncated ? LINUX_MSG_CTRUNC : 0;
@@ -16135,11 +16204,15 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
     case LINUX_X86_64_SYS_SOCKETPAIR: {
         if (a1 != 1) return (uint64_t)(int64_t)-97; /* EAFNOSUPPORT */
         uint32_t type = (uint32_t)a2;
-        uint32_t allowed = SOCK_STREAM | LINUX_X86_64_SOCK_NONBLOCK |
+        uint32_t allowed = SOCK_STREAM | LINUX_X86_64_SOCK_SEQPACKET |
+                           LINUX_X86_64_SOCK_NONBLOCK |
                            LINUX_X86_64_SOCK_CLOEXEC;
         if (a2 > UINT32_MAX || a3 || (type & ~allowed) ||
-            (type & ~(LINUX_X86_64_SOCK_NONBLOCK |
-                      LINUX_X86_64_SOCK_CLOEXEC)) != SOCK_STREAM)
+            ((type & ~(LINUX_X86_64_SOCK_NONBLOCK |
+                       LINUX_X86_64_SOCK_CLOEXEC)) != SOCK_STREAM &&
+             (type & ~(LINUX_X86_64_SOCK_NONBLOCK |
+                       LINUX_X86_64_SOCK_CLOEXEC)) !=
+                 LINUX_X86_64_SOCK_SEQPACKET))
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         if (!a4 || !user_range(t, a4, 2U * sizeof(uint32_t), 1))
             return (uint64_t)(int64_t)-LINUX_EFAULT;
@@ -16169,7 +16242,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         type &= ~(LINUX_X86_64_SOCK_CLOEXEC |
                   LINUX_X86_64_SOCK_NONBLOCK);
         if (a1 == 1) {
-            if (a3 || type != SOCK_STREAM)
+            if (a3 || (type != SOCK_STREAM &&
+                       type != LINUX_X86_64_SOCK_SEQPACKET))
                 return (uint64_t)(int64_t)-LINUX_EINVAL;
             thread_linux_socket_t *local = linux_local_socket_create(
                 t,
@@ -16412,6 +16486,21 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_socket_release(socket, 1);
             return (uint64_t)(int64_t)-LINUX_ENOTSOCK;
         }
+        if (socket->backend == LINUX_LOCAL_SOCKET_BACKEND &&
+            a2 == LINUX_SOL_SOCKET && a3 == LINUX_SO_PASSCRED) {
+            if (a5 < sizeof(int32_t)) {
+                linux_socket_release(socket, 1);
+                return (uint64_t)(int64_t)-LINUX_EINVAL;
+            }
+            int32_t enable = 0;
+            memcpy(&enable, value, sizeof(enable));
+            uint64_t local_flags =
+                spin_lock_irqsave(&linux_local_socket_lock);
+            socket->local_passcred = enable != 0;
+            spin_unlock_irqrestore(&linux_local_socket_lock, local_flags);
+            linux_socket_release(socket, 1);
+            return 0;
+        }
         int lwip_level, lwip_option;
         if (!linux_socket_option_translate((int)a2, (int)a3,
                                             &lwip_level, &lwip_option)) {
@@ -16523,6 +16612,30 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (socket->local_pipe_end) {
             linux_socket_release(socket, 1);
             return (uint64_t)(int64_t)-LINUX_ENOTSOCK;
+        }
+        if (socket->backend == LINUX_LOCAL_SOCKET_BACKEND) {
+            uint64_t local_flags = spin_lock_irqsave(&linux_local_socket_lock);
+            thread_linux_socket_t *peer = socket->local_peer;
+            uint8_t socket_state =
+                linux_local_socket_ready_state_locked(socket);
+            uint8_t peer_state = peer
+                ? linux_local_socket_ready_state_locked(peer) : 0;
+            if (a2 == 0 || a2 == 2) socket->local_shutdown_read = 1;
+            if (a2 == 1 || a2 == 2) socket->local_shutdown_write = 1;
+            linux_local_socket_refresh_generations_locked(socket,
+                                                           socket_state);
+            if (peer)
+                linux_local_socket_refresh_generations_locked(peer,
+                                                              peer_state);
+            sys_sem_signal(&socket->local_rx_sem);
+            sys_sem_signal(&socket->local_space_sem);
+            if (peer) {
+                sys_sem_signal(&peer->local_rx_sem);
+                sys_sem_signal(&peer->local_space_sem);
+            }
+            spin_unlock_irqrestore(&linux_local_socket_lock, local_flags);
+            linux_socket_release(socket, 1);
+            return 0;
         }
         int rc = lwip_shutdown(socket->lwip_fd, (int)a2);
         int error = rc < 0 ? linux_socket_errno() : 0;
@@ -17423,6 +17536,14 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         linux_proc_path_t proc_path;
         int proc_special = proc_maps ? 0 :
             linux_proc_parse_path(t, path, &proc_path);
+        if (proc_special && linux_proc_kind_is_directory(proc_path.kind) &&
+            (flags & 3ULL) == 0 &&
+            !(flags & (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_TRUNC |
+                       LINUX_X86_64_O_APPEND))) {
+            /* Directory opens are served by the synthetic /proc VFS mount;
+             * the procfile special case only handles read-only files. */
+            proc_special = 0;
+        }
         if (proc_special && (flags & (3ULL | LINUX_X86_64_O_CREAT |
                 LINUX_X86_64_O_TRUNC | LINUX_X86_64_O_APPEND |
                 LINUX_X86_64_O_DIRECTORY))) {

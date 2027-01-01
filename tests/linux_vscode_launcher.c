@@ -306,6 +306,25 @@ int main(int argc, char **argv)
         /* The OS has no io_uring_setup/enter; use libuv's epoll fallback,
          * matching the successful version-gate configuration. */
         set_env("UV_USE_IO_URING", "0");
+        /* Prefer the Electron-bundled EGL/GLES closure over the staged
+         * system Mesa.  The staged virtio_gpu Mesa driver leads Chromium's
+         * startup DRM probe into DRM_IOCTL_VIRTGPU_GET_CAPS, which waits on
+         * the OS render endpoint; the host has no /dev/dri and falls back
+         * before that ioctl.  Keep runtime libgbm available but do not force
+         * Mesa's virtio_gpu DRI/EGL vendor. */
+        set_env("LD_LIBRARY_PATH",
+                VSCODE_APP ":" RUNTIME "/lib:" RUNTIME "/lib/nss:"
+                RUNTIME "/mesa");
+        unsetenv("EGL_PLATFORM");
+        unsetenv("__EGL_VENDOR_LIBRARY_FILENAMES");
+        unsetenv("EGL_VENDOR_LIBRARY_FILENAMES");
+        unsetenv("MESA_LOADER_DRIVER_OVERRIDE");
+        /* Keep LIBGL_DRIVERS_PATH/GBM_BACKENDS_PATH from the common
+         * environment: the Electron/GBM startup path requires a usable GBM
+         * backend (the host falls back through its system Mesa swrast). */
+        set_env("ELECTRON_ENABLE_LOGGING", "1");
+        set_env("ELECTRON_ENABLE_STACK_DUMPING", "1");
+        set_env("LD_PRELOAD", RUNTIME "/lib/libabortprobe.so");
         int software = !env_flag("VSCODE_GPU");
         const char *open_file = getenv("VSCODE_OPEN_FILE");
         char *args[40];
@@ -328,6 +347,7 @@ int main(int argc, char **argv)
             marker("linux-vscode: GUI hardware GPU (VSCODE_GPU=1)\n");
 
         args[n++] = (char *)"code";
+        args[n++] = (char *)"--enable-logging=stderr";
         args[n++] = (char *)"--no-sandbox";
         args[n++] = (char *)"--disable-dev-shm-usage";
         args[n++] = (char *)"--ozone-platform=wayland";
@@ -373,6 +393,7 @@ int main(int argc, char **argv)
         }
         {
             int window_logged = 0;
+            unsigned int trace_ticks = 0;
             for (;;) {
                 waited = waitpid(child, &status, WNOHANG);
                 if (waited == child) break;
@@ -385,6 +406,15 @@ int main(int argc, char **argv)
                     marker("linux-vscode: GUI window log ready\n");
                 }
                 usleep(500000);
+                ++trace_ticks;
+                if (trace_ticks % 30U == 0U) {
+                    marker("linux-vscode: per-cpu trace sample\n");
+                    (void)syscall(500);
+                }
+                if (trace_ticks % 120U == 0U) {
+                    marker("linux-vscode: all-thread trace sample\n");
+                    (void)syscall(501);
+                }
             }
         }
         if (waited != child) {
